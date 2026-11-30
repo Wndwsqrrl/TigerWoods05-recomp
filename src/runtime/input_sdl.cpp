@@ -1,0 +1,260 @@
+// SDL3 Gamepad -> Xbox controller state.
+//
+// Replaces the toolkit's xinput_device.c: these symbols are linked as objects
+// ahead of the xbox_input static library, so its XInput backend is never
+// pulled in. Xbox, PlayStation, Switch Pro and Android pads all go through
+// SDL's gamepad mapping database.
+//
+// Mapping:
+//   A/B/X/Y   <- South/East/West/North (analog 0 or 255)
+//   Black     <- right shoulder (RB / R1)
+//   White     <- left shoulder  (LB / L1)
+//   LT/RT     <- triggers, 0..32767 scaled to 0..255
+//   Sticks    <- radial deadzone + linear rescale (TrueSwing): the full
+//                16-bit range survives outside the deadzone, no quantization.
+//
+// TW05_STICK_DEADZONE (0..0.5, default 0.08) sets the radial deadzone.
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+
+namespace {
+
+// ABI mirrors of the toolkit's xinput_xbox.h (which pulls in <windows.h>).
+struct XboxGamepad {
+    uint16_t wButtons;
+    uint8_t bAnalogButtons[8];
+    int16_t sThumbLX, sThumbLY, sThumbRX, sThumbRY;
+};
+struct XboxInputState {
+    uint32_t dwPacketNumber;
+    XboxGamepad Gamepad;
+};
+struct XboxVibration {
+    uint16_t wLeftMotorSpeed;
+    uint16_t wRightMotorSpeed;
+};
+struct XboxInputCapabilities {
+    uint8_t Type;
+    uint8_t SubType;
+    uint16_t Flags;
+    XboxGamepad Gamepad;
+    XboxVibration Vibration;
+};
+static_assert(sizeof(XboxGamepad) == 18);
+static_assert(sizeof(XboxInputState) == 24);
+static_assert(sizeof(XboxVibration) == 4);
+static_assert(sizeof(XboxInputCapabilities) == 26);
+
+constexpr uint32_t kMaxPorts = 4;
+constexpr uint32_t kErrorSuccess = 0;
+constexpr uint32_t kErrorDeviceNotConnected = 1167;
+
+constexpr uint16_t kDpadUp = 0x0001, kDpadDown = 0x0002, kDpadLeft = 0x0004,
+                   kDpadRight = 0x0008, kStart = 0x0010, kBack = 0x0020,
+                   kLeftThumb = 0x0040, kRightThumb = 0x0080;
+enum { kA, kB, kX, kY, kBlack, kWhite, kLTrig, kRTrig };
+
+struct Port {
+    SDL_Gamepad *pad = nullptr;
+    SDL_JoystickID id = 0;
+    uint32_t packet = 0;
+    XboxGamepad last{};
+};
+
+std::mutex g_lock;
+std::array<Port, kMaxPorts> g_ports;
+bool g_sdl_ok = false;
+std::chrono::steady_clock::time_point g_next_scan{};
+float g_deadzone = 0.08f;
+
+uint8_t trigger_to_byte(int16_t v) {
+    return static_cast<uint8_t>(std::clamp<int32_t>(v, 0, 32767) * 255 / 32767);
+}
+
+// Radial deadzone with rescale: magnitude in [dz, 1] maps to [0, 1] along the
+// same direction. y is flipped (SDL +Y is down, Xbox +Y is up).
+void stick(int16_t sx, int16_t sy, int16_t &ox, int16_t &oy) {
+    const float x = std::max(-1.0f, sx / 32767.0f);
+    const float y = std::max(-1.0f, -sy / 32767.0f);
+    const float mag = std::sqrt(x * x + y * y);
+    if (mag <= g_deadzone) {
+        ox = oy = 0;
+        return;
+    }
+    const float scale = std::min(1.0f, (mag - g_deadzone) / (1.0f - g_deadzone)) / mag;
+    ox = static_cast<int16_t>(std::lround(std::clamp(x * scale, -1.0f, 1.0f) * 32767.0f));
+    oy = static_cast<int16_t>(std::lround(std::clamp(y * scale, -1.0f, 1.0f) * 32767.0f));
+}
+
+void close_port(Port &p) {
+    if (p.pad) SDL_CloseGamepad(p.pad);
+    p = Port{};
+}
+
+// Caller holds g_lock. Drops detached pads, then fills empty ports with newly
+// attached gamepads in SDL enumeration order.
+void rescan_locked() {
+    SDL_UpdateGamepads();
+    for (auto &p : g_ports)
+        if (p.pad && !SDL_GamepadConnected(p.pad)) close_port(p);
+
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&count);
+    if (!ids) return;
+    for (int i = 0; i < count; ++i) {
+        const SDL_JoystickID id = ids[i];
+        const bool taken = std::any_of(g_ports.begin(), g_ports.end(),
+                                       [id](const Port &p) { return p.pad && p.id == id; });
+        if (taken) continue;
+        for (auto &p : g_ports) {
+            if (p.pad) continue;
+            if (SDL_Gamepad *pad = SDL_OpenGamepad(id)) {
+                p.pad = pad;
+                p.id = id;
+                SDL_Log("[input] port %d <- %s", int(&p - g_ports.data()),
+                        SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "gamepad");
+            }
+            break;
+        }
+    }
+    SDL_free(ids);
+}
+
+void maybe_rescan_locked() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < g_next_scan) {
+        SDL_UpdateGamepads();
+        return;
+    }
+    g_next_scan = now + std::chrono::milliseconds(500);
+    rescan_locked();
+}
+
+XboxGamepad read_pad(SDL_Gamepad *pad) {
+    XboxGamepad g{};
+    auto btn = [pad](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
+    auto analog = [&](SDL_GamepadButton b) -> uint8_t { return btn(b) ? 255 : 0; };
+
+    if (btn(SDL_GAMEPAD_BUTTON_DPAD_UP)) g.wButtons |= kDpadUp;
+    if (btn(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) g.wButtons |= kDpadDown;
+    if (btn(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) g.wButtons |= kDpadLeft;
+    if (btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) g.wButtons |= kDpadRight;
+    if (btn(SDL_GAMEPAD_BUTTON_START)) g.wButtons |= kStart;
+    if (btn(SDL_GAMEPAD_BUTTON_BACK)) g.wButtons |= kBack;
+    if (btn(SDL_GAMEPAD_BUTTON_LEFT_STICK)) g.wButtons |= kLeftThumb;
+    if (btn(SDL_GAMEPAD_BUTTON_RIGHT_STICK)) g.wButtons |= kRightThumb;
+
+    g.bAnalogButtons[kA] = analog(SDL_GAMEPAD_BUTTON_SOUTH);
+    g.bAnalogButtons[kB] = analog(SDL_GAMEPAD_BUTTON_EAST);
+    g.bAnalogButtons[kX] = analog(SDL_GAMEPAD_BUTTON_WEST);
+    g.bAnalogButtons[kY] = analog(SDL_GAMEPAD_BUTTON_NORTH);
+    g.bAnalogButtons[kBlack] = analog(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    g.bAnalogButtons[kWhite] = analog(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    g.bAnalogButtons[kLTrig] = trigger_to_byte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+    g.bAnalogButtons[kRTrig] = trigger_to_byte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+
+    stick(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY),
+          g.sThumbLX, g.sThumbLY);
+    stick(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX), SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY),
+          g.sThumbRX, g.sThumbRY);
+    return g;
+}
+
+}  // namespace
+
+// Toolkit keyboard fallback (keyboard.c / input_map.c, MIT). Port 0 only.
+extern "C" int xbox_InputKeyboardPoll(XboxInputState *out);
+extern "C" void xbox_InputMap_PadMerge(XboxGamepad *dst, const XboxGamepad *src);
+
+extern "C" void xbox_InputInit(void) {
+    std::lock_guard lk(g_lock);
+    if (g_sdl_ok) return;
+    if (const char *e = std::getenv("TW05_STICK_DEADZONE"); e && *e)
+        g_deadzone = std::clamp(static_cast<float>(std::atof(e)), 0.0f, 0.5f);
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    g_sdl_ok = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!g_sdl_ok) {
+        SDL_Log("[input] SDL gamepad init failed: %s", SDL_GetError());
+        return;
+    }
+    rescan_locked();
+}
+
+extern "C" uint32_t xbox_InputGetState(uint32_t port, XboxInputState *state) {
+    if (port >= kMaxPorts || !state) return kErrorDeviceNotConnected;
+    std::memset(state, 0, sizeof *state);
+
+    bool have_pad = false;
+    {
+        std::lock_guard lk(g_lock);
+        if (g_sdl_ok) {
+            maybe_rescan_locked();
+            Port &p = g_ports[port];
+            if (p.pad) {
+                const XboxGamepad g = read_pad(p.pad);
+                if (std::memcmp(&g, &p.last, sizeof g) != 0) {
+                    p.last = g;
+                    ++p.packet;
+                }
+                state->dwPacketNumber = p.packet;
+                state->Gamepad = g;
+                have_pad = true;
+            }
+        }
+    }
+
+    if (port == 0) {
+        XboxInputState kb{};
+        if (xbox_InputKeyboardPoll(&kb)) {
+            if (have_pad)
+                xbox_InputMap_PadMerge(&state->Gamepad, &kb.Gamepad);
+            else
+                *state = kb;
+            return kErrorSuccess;
+        }
+    }
+    return have_pad ? kErrorSuccess : kErrorDeviceNotConnected;
+}
+
+extern "C" uint32_t xbox_InputSetState(uint32_t port, const XboxVibration *vib) {
+    if (port >= kMaxPorts || !vib) return kErrorDeviceNotConnected;
+    std::lock_guard lk(g_lock);
+    SDL_Gamepad *pad = g_ports[port].pad;
+    if (!pad) return kErrorDeviceNotConnected;
+    // Xbox rumble is level-triggered; refresh well past one frame.
+    SDL_RumbleGamepad(pad, vib->wLeftMotorSpeed, vib->wRightMotorSpeed, 1000);
+    return kErrorSuccess;
+}
+
+extern "C" int xbox_InputIsConnected(uint32_t port) {
+    if (port >= kMaxPorts) return 0;
+    std::lock_guard lk(g_lock);
+    return g_ports[port].pad != nullptr;
+}
+
+extern "C" uint32_t xbox_InputGetCapabilities(uint32_t port, uint32_t /*flags*/,
+                                              XboxInputCapabilities *caps) {
+    if (port >= kMaxPorts || !caps) return kErrorDeviceNotConnected;
+    std::lock_guard lk(g_lock);
+    if (!g_ports[port].pad) return kErrorDeviceNotConnected;
+    std::memset(caps, 0, sizeof *caps);
+    caps->Type = 1;     // XINPUT_DEVTYPE_GAMEPAD
+    caps->SubType = 1;  // XINPUT_DEVSUBTYPE_GAMEPAD
+    return kErrorSuccess;
+}
+
+// POSIX-only toolkit hooks (declared under !_WIN32 in xinput_xbox.h).
+extern "C" void xbox_InputSetMainPump(int /*on*/) {}
+extern "C" int xbox_InputAnyOpen(void) {
+    std::lock_guard lk(g_lock);
+    return std::any_of(g_ports.begin(), g_ports.end(), [](const Port &p) { return p.pad; });
+}
