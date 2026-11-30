@@ -10,9 +10,14 @@
 // Method 9 writes [0x1D90] to the NV2A register at offset [0x1D8C].
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <vector>
 
 using recomp_func_t = void (*)(void);
 
@@ -118,6 +123,46 @@ void init_d3d_callbacks() {
 }
 }  // namespace
 
+namespace {
+// Bring-up aid: TW05_PEEK=0xVA[,@0xVA+0xOFF...] prints those guest words once
+// a second (@VA+OFF reads the word at [[VA] + OFF]).
+void start_peek_thread() {
+    const char *spec = std::getenv("TW05_PEEK");
+    if (!spec || !*spec) return;
+    struct Peek { uint32_t va, off; bool deref; };
+    std::vector<Peek> peeks;
+    for (const char *p = spec; *p;) {
+        const bool deref = *p == '@';
+        if (deref) ++p;
+        char *end = nullptr;
+        const unsigned long v = std::strtoul(p, &end, 0);
+        if (end == p) break;
+        unsigned long off = 0;
+        if (deref && *end == '+') off = std::strtoul(end + 1, &end, 0);
+        peeks.push_back({static_cast<uint32_t>(v), static_cast<uint32_t>(off), deref});
+        p = *end == ',' ? end + 1 : end;
+    }
+    std::thread([peeks] {
+        for (int tick = 1;; ++tick) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            std::string line = "[PEEK] t=" + std::to_string(tick) + "s";
+            for (const Peek &pk : peeks) {
+                const uint32_t base = pk.deref ? guest_word(pk.va) : 0;
+                char buf[48];
+                if (pk.deref && base < 0x10000u) {
+                    std::snprintf(buf, sizeof buf, " [%08X]+%X=null", pk.va, pk.off);
+                } else {
+                    const uint32_t va = pk.deref ? base + pk.off : pk.va;
+                    std::snprintf(buf, sizeof buf, " %08X=%08X", va, static_cast<uint32_t>(guest_word(va)));
+                }
+                line += buf;
+            }
+            std::fprintf(stderr, "%s\n", line.c_str());
+        }
+    }).detach();
+}
+}  // namespace
+
 extern "C" recomp_func_t tw_title_lookup(uint32_t xbox_va) {
     return xbox_va == kTrampolineVa ? d3d_callback_trampoline : nullptr;
 }
@@ -129,4 +174,5 @@ extern "C" void tw_title_glue_init(void) {
     if (xbox_Nv2aMirrorFence(kD3dDevicePtrVa, kDevFencePutOff, kDevFenceGetPtrOff) != 0)
         std::fprintf(stderr, "[TW05] fence mirror registration failed\n");
     init_d3d_callbacks();
+    start_peek_thread();
 }

@@ -23,6 +23,8 @@ namespace fs = std::filesystem;
 extern "C" {
 // xboxrecomp public API (kernel.h)
 extern void (*g_xbox_path_hook)(const char *xbox_path);
+extern void (*g_xbox_read_hook)(const char *host_path, unsigned long long offset,
+                                unsigned long length);
 }
 
 namespace {
@@ -45,9 +47,17 @@ void path_log_hook(const char *xbox_path) {
     if (!g_seen.insert(up).second) return;
     std::fprintf(stderr, "[VFS] %s\n", xbox_path);
 }
+// TW05_READ_LOG=1: every successful read with its host file, offset, length.
+void read_log_hook(const char *host_path, unsigned long long offset, unsigned long length) {
+    const char *name = host_path;
+    for (const char *p = host_path; *p; ++p)
+        if (*p == '\\' || *p == '/') name = p + 1;
+    std::fprintf(stderr, "[RD] %s @%llu +%lu\n", name, offset, length);
+}
 }  // namespace
 
 extern "C" void tw_vfs_init(const char *mods_dir) {
+    if (env_on("TW05_READ_LOG")) g_xbox_read_hook = read_log_hook;
     if (env_on("TW05_PATH_LOG")) {
         g_prev_path_hook = g_xbox_path_hook;
         g_xbox_path_hook = path_log_hook;
