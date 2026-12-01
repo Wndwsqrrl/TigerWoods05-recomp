@@ -91,6 +91,20 @@ void apply_title_defaults() {
     set_default_env("RECOMP_GUEST_LOCK", "1");
 #endif
     set_default_env("RECOMP_VBLANK", "paced");
+    // Reads on handles opened for asynchronous I/O return STATUS_PENDING and
+    // complete through the event, as on the console. Completed synchronously,
+    // the title's stream threads raced: Load10.xbx streamed out of order and
+    // the front end crashed (RECOMP_ASYNC_IO=0: synchronous).
+    // The toolkit treats any value as on, so an explicit 0 is removed.
+    if (const char *a = std::getenv("RECOMP_ASYNC_IO"); a && a[0] == '0') {
+#if defined(_WIN32)
+        _putenv_s("RECOMP_ASYNC_IO", "");
+#else
+        unsetenv("RECOMP_ASYNC_IO");
+#endif
+    } else {
+        set_default_env("RECOMP_ASYNC_IO", "1");
+    }
     // XAPI reads pads through the MCPX USB host controllers.
     set_default_env("RECOMP_USB", "1");
     set_default_env("RECOMP_KEYBOARD", "1");
