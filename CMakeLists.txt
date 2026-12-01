@@ -83,7 +83,8 @@ add_library(tw05_runtime OBJECT
     src/runtime/vfs_io.cpp
     src/runtime/xonline_offline.cpp
     src/runtime/title_glue.cpp
-    src/runtime/recomp_hooks.cpp)
+    src/runtime/recomp_hooks.cpp
+    src/runtime/gfx_nv2a.cpp)
 target_link_libraries(tw05_runtime PUBLIC ${TW05_SDL3_TARGET})
 target_include_directories(tw05_runtime PRIVATE ${TW05_XBOXRECOMP_DIR}/src/kernel)
 

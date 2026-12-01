@@ -39,6 +39,7 @@ extern MCPXAPUState *g_apu_state;
 void tw_title_glue_init(void);
 void tw_vfs_init(const char *mods_dir);
 void tw_xonline_init(void);
+void tw_gfx_init(void);   // gfx_nv2a.cpp: OpenGL 3.3 / ES 3.0 NV2A back end
 
 // recomp_gen
 int recomp_dispatch_init(void);
@@ -93,10 +94,24 @@ void apply_title_defaults() {
     // XAPI reads pads through the MCPX USB host controllers.
     set_default_env("RECOMP_USB", "1");
     set_default_env("RECOMP_KEYBOARD", "1");
-    // Phase 1: the toolkit's framebuffer window shows guest memory.
+    // The GPU back end culls the way the title asks, so every second strip
+    // triangle is emitted swapped (strips alternate winding).
+    set_default_env("RECOMP_STRIP_ALT_WINDING", "1");
+    // Phase 1: native 640x480, 4:3, until Phase 1 is verified.
+    set_default_env("RECOMP_RES_SCALE", "native");
+    set_default_env("RECOMP_WIDESCREEN", "0");
+    // Interactive unless RECOMP_HEADLESS. The OpenGL back end (gfx_nv2a.cpp)
+    // owns an SDL3 window and presents each flipped surface into it.
+    // TW05_GFX=soft or an explicit RECOMP_FB_WINDOW: the toolkit's window
+    // shows guest memory instead (CPU rasteriser).
     if (!env_on("RECOMP_HEADLESS")) {
-        set_default_env("RECOMP_FB_WINDOW", "1");
-        set_default_env("RECOMP_D3D_PRESENT", "1");
+        const char *gfx = std::getenv("TW05_GFX");
+        const bool soft = gfx && std::strcmp(gfx, "soft") == 0;
+        if (!soft && !std::getenv("RECOMP_FB_WINDOW")) set_default_env("RECOMP_HOST_PRESENT", "1");
+        if (soft || !env_on("RECOMP_HOST_PRESENT")) {
+            set_default_env("RECOMP_FB_WINDOW", "1");
+            set_default_env("RECOMP_D3D_PRESENT", "1");
+        }
     }
 }
 
@@ -159,6 +174,7 @@ int main(int argc, char **argv) {
     xbox_kernel_bridge_init();
     tw_title_glue_init();
     tw_xonline_init();
+    tw_gfx_init();
     xbox_InputInit();
 
     if (!recomp_dispatch_init())
