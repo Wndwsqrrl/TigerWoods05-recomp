@@ -319,3 +319,10 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     576x448 clip at +32,+16 of 640x480 buffers: the clip-sized target cut off
     the right and bottom, and was too small to stand in for the 640x480
     texture the front end composites from it.
+  src/kernel/nv2a_pb_exec.c (MIT): an inline (immediate-mode) batch that does
+    not pass for screen space, drawn under the fixed-function transform with
+    a composite matrix set, goes through the fixed-function path instead of
+    being skipped as untransformed. Tiger Woods PGA TOUR 2005 draws its menu
+    text one glyph quad per SET_BEGIN_END with SET_VERTEX_DATA4F in object
+    space; every label was dropped. Inline batches that pass for screen
+    space keep the screen-space path.

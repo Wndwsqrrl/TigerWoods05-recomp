@@ -1518,7 +1518,26 @@ Target *bind_target(const Nv2aSurface *surf, uint32_t zeta_va) {
     s.current_va = surf->color_va;
 
     Target &t = s.targets[surf->color_va];
-    if (t.fbo && (t.width != surf->width || t.height != surf->height ||
+    // A surface's extent follows the clip, which differs between its clears
+    // and its draws (Tiger Woods PGA TOUR 2005: Clear over 640x480, draws
+    // clipped to 576x448 at +32,+16). A target that already covers the
+    // request is kept; one that must grow takes the larger of both extents,
+    // its unread pixels written back first so the new one starts from them.
+    // Remaking it at every switch dropped what had not been read back yet
+    // and re-uploaded the whole surface.
+    uint32_t want_w = surf->width, want_h = surf->height;
+    if (t.fbo && t.bpp == surf->bytes_per_pixel && t.pitch == surf->pitch) {
+        if (t.width >= want_w && t.height >= want_h) {
+            want_w = t.width;
+            want_h = t.height;
+        } else {
+            readback(surf->color_va);
+            complete_readback(surf->color_va, t);
+            want_w = std::max(want_w, t.width);
+            want_h = std::max(want_h, t.height);
+        }
+    }
+    if (t.fbo && (t.width != want_w || t.height != want_h ||
                   t.bpp != surf->bytes_per_pixel)) {
         gl.glDeleteFramebuffers(1, &t.fbo);
         gl.glDeleteTextures(1, &t.color);
@@ -1528,8 +1547,8 @@ Target *bind_target(const Nv2aSurface *surf, uint32_t zeta_va) {
         t = Target{};
     }
     if (!t.fbo) {
-        t.width = surf->width;
-        t.height = surf->height;
+        t.width = want_w;
+        t.height = want_h;
         t.pitch = surf->pitch;
         t.bpp = surf->bytes_per_pixel;
         t.sw = scaled(t.width);

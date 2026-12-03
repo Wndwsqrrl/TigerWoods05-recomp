@@ -4025,6 +4025,16 @@ static void raster_batch(void)
         return;
     }
     if (!batch_is_screen_space()) {
+        /* Inline (immediate-mode) vertices in object space under the fixed-
+         * function transform: Tiger Woods PGA TOUR 2005 draws its menu text
+         * one glyph quad per SET_BEGIN_END with SET_VERTEX_DATA4F and the
+         * composite matrix. Inline batches stay on the screen-space path when
+         * they pass for screen space (as before); these do not, and were
+         * dropped -- every label in its front end. */
+        if (s_gpu.inline_active && s_gpu.composite_set && (s_gpu.xf_mode & 3) != 2) {
+            raster_batch_program();
+            return;
+        }
         s_gpu.batches_untransformed++;
         return;
     }
