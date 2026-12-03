@@ -1505,6 +1505,10 @@ Target *bind_target(const Nv2aSurface *surf, uint32_t zeta_va) {
     // leaves it (the old behaviour) instead of at present.
     static const bool eager = std::getenv("TW05_GFX_EAGER_READBACK") != nullptr;
     if (eager && s.current_va && s.current_va != surf->color_va) readback(s.current_va);
+    if (s.trace_active && s.current_va != surf->color_va)
+        std::fprintf(stderr, "[GFXTRACE] target %08X -> %08X %ux%u pitch %u bpp %u aa %ux%u zeta %08X\n",
+                     s.current_va, surf->color_va, surf->width, surf->height, surf->pitch,
+                     surf->bytes_per_pixel, surf->aa_sx, surf->aa_sy, zeta_va);
     s.current_va = surf->color_va;
 
     Target &t = s.targets[surf->color_va];
@@ -2007,6 +2011,10 @@ bool bind_cube(const Nv2aTexture *tex, uint32_t stride, GLenum unit) {
 // ---------------------------------------------------------------------------
 void be_clear(const Nv2aSurface *surf, const Nv2aRenderState *rs, uint32_t flags, uint32_t argb,
               uint32_t zstencil) {
+    if (s.trace_active)
+        std::fprintf(stderr, "[GFXTRACE] clear %02X surf %08X %ux%u pitch %u fmt %u argb %08X zeta %08X rect %u %u,%u-%u,%u\n",
+                     flags, surf->color_va, surf->width, surf->height, surf->pitch, surf->bytes_per_pixel, argb, rs->zeta_va,
+                     rs->clear_rect_enable, rs->clear_x0, rs->clear_y0, rs->clear_x1, rs->clear_y1);
     Target *t = bind_target(surf, rs->zeta_va);
     if (!t) return;
     // CLEAR_SURFACE covers the clear rectangle (the baserunner inset's
@@ -2247,6 +2255,8 @@ void be_present_sync() {
         // Straight to the window. Last frame's readbacks land in guest
         // memory now (their fences long passed); this frame's start.
         const auto cur = s.targets.find(s.current_va);
+        if (s.trace_active)
+            std::fprintf(stderr, "[GFXTRACE] present %08X (%zu targets)\n", s.current_va, s.targets.size());
         for (auto &[va, t] : s.targets)
             if (t.pending && !t.dirty) complete_readback(va, t);
         if (cur != s.targets.end() && cur->second.fbo) host_present(cur->second);

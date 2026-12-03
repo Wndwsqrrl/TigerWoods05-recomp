@@ -12,11 +12,12 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 # ---------------------------------------------------------------------------
-# Shared workspace: patched xboxrecomp toolkit and SDL3 are referenced in
-# place (never copied into this repo).
+# xboxrecomp toolkit: this repo's own copy in third_party/xboxrecomp (changes
+# recorded in its VENDORED.txt). SDL3 is still referenced in place from the
+# shared workspace.
 # ---------------------------------------------------------------------------
-set(TW05_MLB_ROOT "D:/recomp-work/mlb2k5 recomp xbox" CACHE PATH "Shared recomp workspace holding third_party/")
-set(TW05_XBOXRECOMP_DIR "${TW05_MLB_ROOT}/third_party/xboxrecomp")
+set(TW05_MLB_ROOT "D:/recomp-work/mlb2k5 recomp xbox" CACHE PATH "Shared recomp workspace holding third_party/SDL")
+set(TW05_XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/xboxrecomp")
 set(TW05_SDL_DIR "${TW05_MLB_ROOT}/third_party/SDL")
 foreach(_d ${TW05_XBOXRECOMP_DIR} ${TW05_SDL_DIR})
     if(NOT EXISTS "${_d}/CMakeLists.txt")
@@ -65,6 +66,19 @@ if(NOT TW05_RECOMP_GEN_SOURCES)
     message(FATAL_ERROR "recomp_gen/ is empty: run the XboxRecomp pipeline first (CLAUDE.md)")
 endif()
 add_library(tw05_recomp_gen STATIC ${TW05_RECOMP_GEN_SOURCES})
+# Generated functions src/runtime wraps: src/runtime/gen_wraps.h renames the
+# definition sub_X_gen in its own file and leaves every call on the wrapper
+# of the same name. A re-lift that moves one fails the link loudly.
+if(MSVC)
+    set(TW05_GEN_WRAPS_FLAG "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/gen_wraps.h")
+else()
+    set(TW05_GEN_WRAPS_FLAG -include "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/gen_wraps.h")
+endif()
+set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0009.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0049.c
+    PROPERTIES COMPILE_OPTIONS "${TW05_GEN_WRAPS_FLAG}"
+    OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/gen_wraps.h)
 target_include_directories(tw05_recomp_gen PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen ${XBOXRECOMP_INCLUDE})
 target_link_libraries(tw05_recomp_gen PRIVATE xbox_kernel)

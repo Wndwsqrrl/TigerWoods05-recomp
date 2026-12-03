@@ -105,8 +105,17 @@ void apply_title_defaults() {
     } else {
         set_default_env("RECOMP_ASYNC_IO", "1");
     }
-    // XAPI reads pads through the MCPX USB host controllers.
-    set_default_env("RECOMP_USB", "1");
+    // XAPI reads pads through the MCPX USB host controllers. As above, the
+    // toolkit treats any value as on: an explicit 0 is removed (no USB).
+    if (const char *u = std::getenv("RECOMP_USB"); u && u[0] == '0') {
+#if defined(_WIN32)
+        _putenv_s("RECOMP_USB", "");
+#else
+        unsetenv("RECOMP_USB");
+#endif
+    } else {
+        set_default_env("RECOMP_USB", "1");
+    }
     set_default_env("RECOMP_KEYBOARD", "1");
     // The GPU back end culls the way the title asks, so every second strip
     // triangle is emitted swapped (strips alternate winding).

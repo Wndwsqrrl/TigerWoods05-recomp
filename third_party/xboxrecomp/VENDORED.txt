@@ -1,0 +1,314 @@
+Upstream:  https://github.com/sp00nznet/xboxrecomp
+Commit:    343b6d8901723b37ce568b2418c5df4e1fe1d223 (2026-11-05, v0.17.0)
+Imported:  CMakeLists.txt cmake/ include/ src/ templates/new-game/ tests/d3d8_smoke/ LICENSE LICENSES/ NOTICE
+Omitted:   README.md, CONTRIBUTORS.md (upstream project docs), tools/ (Python pipeline, used from tools/xboxrecomp-src), tests/ (except d3d8_smoke, required by src/d3d/CMakeLists.txt), cases/, docs/
+Licenses:  MIT (LICENSE) and LGPL-2.1 (LICENSES/LGPL-2.1.txt) for xemu-derived code in src/apu and src/nv2a.
+Local modifications to files in this directory must be listed below.
+
+Local modifications:
+  src/kernel/kernel_bridge.c (MIT): PsCreateSystemThreadEx honours its
+    CreateSuspended argument (arg 7, per nxdk xboxkrnl.h). bridge_spawn_thread /
+    bridge_spawn_guest_thread take a create_suspended flag and create the host
+    thread with CREATE_SUSPENDED; the title's NtResumeThread starts it.
+    PsCreateSystemThread (no such argument) passes 0.
+  src/kernel/kernel_bridge.c (MIT): NtSuspendThread/NtResumeThread are
+    cooperative. Suspension is a per-host-thread count the target honours at
+    its next kernel-call boundary (kernel_thunk_dispatch) or immediately when
+    suspending itself; Win32 SuspendThread froze threads inside host locks
+    (stderr, heap) and deadlocked the process. Resume of a thread that is not
+    cooperatively suspended falls through to the host ResumeThread
+    (CREATE_SUSPENDED threads).
+  src/kernel/kernel_bridge.c (MIT): deferred start of lower-priority threads.
+    NtResumeThread on a thread created suspended whose host priority is below
+    the caller's records a pending start instead of resuming it; the start
+    happens when the resumer makes a blocking call (KeDelayExecutionThread,
+    Ke/Nt waits, NtYieldExecution, PsTerminateSystemThread) or after 100 ms.
+    NtSuspendThread before then cancels the start. Models the console's
+    single-CPU strict-priority scheduling (MLB 2K5 loader/storage threads).
+    A timer thread applies the fallback after 20 ms (a resumer that never
+    makes a kernel call would otherwise starve the thread).
+  src/kernel/kernel_bridge.c (MIT): higher-priority threads run first. When a
+    thread resumes a guest thread of higher priority -- starting one created
+    suspended, waking a cooperatively suspended one, or resuming one that is
+    still running towards its self-suspend -- the caller waits (bounded:
+    500 ms / 1000 ms / 200 ms) until the target blocks or parks. On the
+    console the target preempts its resumer; MLB 2K5's storage thread relies
+    on that for its single-shot resume and for completing requests inside
+    the dispatcher's rescan loop.
+  src/kernel/nv2a_pb_exec.c, src/kernel/nv2a_backend.h (MIT): public
+    nv2a_pb_set_software_method_hook(). The executor reports every non-zero
+    3D-class NO_OPERATION (a D3D software method) with the latched register
+    file; the title answers it (MLB 2K5: src/runtime/title_glue.cpp runs
+    InsertCallback callbacks as DPCs).
+  src/kernel/nv2a_pb_exec.c (MIT): draw_inline_array sizes NV2A vertex
+    attribute types correctly (types 1/5 short = 2 bytes per component,
+    type 6 packed = 4 bytes). Short attributes were counted as 4 bytes, which
+    misaligned every later attribute of an inline vertex (NaN positions,
+    nothing drawn in MLB 2K5).
+  src/kernel/nv2a_pb_exec.c (MIT): RECOMP_DROP_TRACE=1 logs the first five
+    batches whose triangles were all dropped (inputs, outputs, constants);
+    RECOMP_FRAME_TRACE_METHODS now also lists 0x1800-0x187F vertex methods
+    (INLINE_ARRAY payload words stay excluded).
+  src/kernel/kernel_bridge.c (MIT): resuming a running higher-priority guest
+    thread waits, without a timeout, until that thread parks (or exits) and
+    then applies the resume. A 200 ms limit dropped the resume while the
+    target was inside a long disk transfer, and the target then parked with
+    nobody left to wake it (MLB 2K5 storage thread, main-menu load).
+  src/kernel/kernel_bridge.c (MIT): disk I/O calls (NtCreateFile, NtOpenFile,
+    NtReadFile, NtWriteFile, NtDeviceIoControlFile, NtFsControlFile) count as
+    blocking points for deferred start and run-first, as drive transfers
+    block on the console.
+  src/kernel/xbox_memory_layout.c (MIT): RECOMP_CONTIG_LOW_RESERVE=0 disables
+    the 15-16 MB contiguous reserve (default unchanged).
+  src/kernel/nv2a_backend.h, src/kernel/nv2a_pb_exec.c (MIT): Nv2aTexture
+    carries the texture palette address; backend_flush fills it and
+    nv2a_backend_decode_texture uses it, so back ends decode palettised
+    (SZ_I8_A8R8G8B8) textures instead of failing them.
+  src/kernel/nv2a_backend.h, src/kernel/nv2a_pb_exec.c (MIT): Nv2aBatch
+    carries the register-combiner state (NULL before the title programs it,
+    or with RECOMP_NO_COMBINERS) and the fog colour; Nv2aVertex carries the
+    specular colour and fog factor. Back ends had only texel * diffuse, which
+    loses D3D's MODULATE2X stage (MLB 2K5 menus drew at half brightness and
+    half opacity).
+  src/kernel/nv2a_pb_exec.c (MIT): raster_xf_clipped skips the near-z
+    plane for triangles with w = 1 at every vertex (2D drawn through a
+    pass-through program, where c[59] still holds the last 3D viewport).
+    MLB 2K5's in-game HUD text sits at z = 0 and was clipped away.
+  src/kernel/nv2a_pb_exec.c (MIT): backend_flush passes the palette only for
+    SZ_I8_A8R8G8B8; the stale palette register of other formats churned the
+    back end's texture cache (DXT textures re-decoded every frame).
+  src/kernel/nv2a_pb_exec.c, src/kernel/nv2a_vsh_interp.c/.h (MIT):
+    raster_batch_program transforms each distinct index of a batch once
+    (RECOMP_XF_NO_DEDUPE=1 disables) and runs batches of 256+ distinct
+    vertices on the raster pool when nv2a_vsh_thread_safe() says the decoded
+    program is pure (RECOMP_XF_THREADS=0 disables); the pool gained a
+    generic pool_run(). New nv2a_vsh_cxt_write() / nv2a_vsh_thread_safe().
+    The [GPU] fps report adds the time spent transforming vertices.
+  src/kernel/nv2a_backend.h, src/kernel/nv2a_pb_exec.c,
+    src/kernel/nv2a_vsh_interp.c/.h (MIT): optional
+    Nv2aBackend.draw_program. A back end that has it receives vertex-program
+    batches untransformed (Nv2aBatch.program: the program from its start
+    slot, c[], each attribute array as it sits in memory, the primitive as a
+    triangle list, and the anti-aliasing scale, near plane, stage 0 texel
+    scale and fog state the CPU path applies) and runs the program itself;
+    it may decline, and programs that write c[] stay on the CPU.
+    RECOMP_VSH_BACKEND=0 keeps every batch on the interpreter. New
+    nv2a_vsh_program() / nv2a_vsh_constants() with revision counters;
+    backend_flush's batch setup moved to backend_batch().
+  src/kernel/kernel_bridge.c (MIT): RECOMP_KCALL_TIME=1 reports, once a
+    second per guest thread, the time kernel calls over 100 us kept it out
+    of guest code, by ordinal, with the longest call's return address, and
+    samples KeDelayExecutionThread's interval and guest stack.
+  src/kernel/kernel_bridge.c (MIT): RECOMP_COOP_LOG=1 logs cooperative
+    suspend/resume events; [DEFER] lines log deferred/run-first thread starts.
+  src/video/fb_present.c, src/video/fb_present_sdl.c, src/video/video_player.h,
+    src/kernel/nv2a_pb_exec.c (MIT): xbox_FramebufferWindowSetSource(). The
+    executor reports the flipped surface's displayed size and the Win32
+    window resamples it to its 640x480 frame; a 720x480 surface (MLB 2K5
+    after its mode switch) lost its right 80 columns. The SDL window still
+    crops.
+  src/kernel/nv2a_backend.h, src/kernel/nv2a_pb_exec.c (MIT): the executor
+    tracks SET_WINDOW_CLIP_* (a write to region i sets regions i..7) and
+    Nv2aRenderState carries the inclusive window clip as a scissor rectangle
+    and SET_CLEAR_RECT_* as a clear rectangle (RECOMP_WINDOW_CLIP=0
+    disables the scissor). MLB 2K5's baserunner inset spilled over the whole
+    screen without them.
+  src/apu/apu_dsp.c (LGPL-2.1-or-later): the all-bin mixdown sends the
+    centre, LFE, reverb and effect-send bins (2, 3, 10-31) to both channels
+    at -3 dB instead of by bin parity; MLB 2K5's commentary on the centre
+    bin played on the left only. RECOMP_APU_DOWNMIX=parity restores parity.
+  src/kernel/nv2a_backend.h, src/kernel/nv2a_pb_exec.c (MIT): vertex-program
+    batches carry the textures of stages 1-3 whose SHADER_STAGE_PROGRAM mode
+    is PROJECT2D/3D (Nv2aBatch.stage_tex, Nv2aProgramBatch.stage_tc_scale);
+    a back end that samples them fills combiner registers t1-t3, which read
+    (0,0,0,1) before. RECOMP_TEX_STAGES=0: stage 0 only.
+  src/kernel/nv2a_backend.h, src/kernel/nv2a_pb_exec.c (MIT): program
+    batches also carry CUBEMAP stages (Nv2aProgramBatch.stage_cube_stride:
+    bytes between faces) and the dot-product stage modes DOT_PRODUCT,
+    DOT_REFLECT_DIFFUSE/SPECULAR(_CONST) with their cube maps
+    (stage_mode[], dot_map from SET_DOT_RGBMAPPING, now tracked). MLB 2K5
+    lights its players through a normal-mapped irradiance pass built from
+    these modes.
+  src/kernel/kernel_xbox.c, src/kernel/kernel_hal.c, src/video/fb_present.c,
+    src/video/fb_present_sdl.c (MIT): RECOMP_WIDESCREEN=1 adds
+    XC_VIDEO_FLAGS_WIDESCREEN to the dashboard video flags (XC_VIDEO and the
+    XC_MAX_OS block, xbox_VideoFlags()), so a title renders anamorphic 16:9.
+    AvSendTVEncoderOption 0x06 ORs those flags into its answer, as the
+    kernel does; without them D3D's CreateDevice failed for MLB 2K5's
+    widescreen present request and the title spun in a KickOff with no
+    device. The Win32 window's frame becomes 854x480 with every surface
+    resampled across it (the no-flip path too), and the SDL window's
+    logical size 854x480. MLB 2K5 then builds its own 16:9 projection and
+    widescreen UI layout.
+  src/video/fb_present.c, src/video/fb_present_sdl.c,
+    src/video/pvideo_scanout.h (MIT): RECOMP_FB_HEIGHT (480-4320) sets the
+    Win32 window's frame lines, its width following the aspect (16:9 under
+    RECOMP_WIDESCREEN, else 4:3); the window still opens at
+    RECOMP_WINDOW_SCALE x 480 lines. xbox_FramebufferWindowSetHostFrame
+    hands the next flip of a surface a host-rendered XRGB image (a GPU back
+    end drawing above guest resolution), shown instead of guest memory; the
+    SDL window ignores it. The no-flip path and the flip's default source
+    height read the 480-line guest surface across a taller frame. PVIDEO
+    takes the display mode's size and scales the overlay to the frame.
+  src/video/pvideo_host.c (new, MIT), src/video/video_player.h,
+    src/video/CMakeLists.txt: xbox_PvideoHostOverlay() does the framebuffer
+    window's PVIDEO job for a GPU back end that presents in its own window:
+    it hands every submitted bank back to the title (nv2a_hook_pvideo_consume)
+    and draws the overlay into a caller buffer, alpha 0 outside it (the
+    colour key is not honoured). Without it a movie player waiting for its
+    buffers ran at about one frame a second. The overlay is dropped after 30
+    calls with no new bank (a STOP the snapshot missed left the last movie
+    frame over the game).
+  src/kernel/kernel_bridge.c (MIT): RECOMP_STALL_MS=<ms> turns on kernel
+    call timing and logs, per occurrence, a kernel call that keeps a guest
+    thread out longer than that (split into the call and the wait to get the
+    guest CPU back) and a stretch of guest code that long without a kernel
+    call. The per-second RECOMP_KCALL_TIME report stays tied to that switch.
+  src/apu/apu_vp.c, src/apu/apu_state.h (LGPL-2.1-or-later, from xemu):
+    voices are resampled to the 48 kHz mix by a band-limited windowed sinc
+    (Kaiser, beta 8.6, 8 zero crossings a side, cutoff lowered for voices
+    pitched above 48 kHz, weights normalised) in place of the linear
+    interpolation that stood in for libsamplerate; per-voice history in
+    MCPXAPUVoiceFilter.sinc_*. RECOMP_APU_RESAMPLE=linear restores the
+    linear path; RECOMP_APU_RATES=1 logs each distinct voice source rate.
+  src/kernel/kernel_path.c, src/kernel/kernel.h (MIT): g_xbox_path_redirect,
+    an optional hook called after a game-tree path (D:\, \Device\CdRom0,
+    Partition1 assets, ...) is translated, with the guest path below the
+    device root; it may overwrite the host path (a mod folder layered over
+    the game dir). Both the Win32 and POSIX back ends call it. NULL by
+    default.
+  src/kernel/kernel_file.c, src/kernel/kernel.h (MIT): g_xbox_read_hook, an
+    optional hook called after each successful NtReadFile with the file's
+    host path, byte offset and bytes read (asset load tracing). Win32 and
+    POSIX back ends. NULL by default.
+  src/kernel/kernel_bridge.c (MIT): coop_wake stops waiting for a resumed
+    higher-priority thread to block once it no longer outranks the resumer
+    (it lowered its own priority or raised the resumer's).
+  src/apu/apu_sdl3.c (replaces src/apu/apu_sdl2.c), src/apu/apu_xaudio2.c,
+    src/apu/apu_xaudio2.h, src/apu/CMakeLists.txt: the APU device backend is
+    an SDL3 audio stream (SDL_OpenAudioDeviceStream on the default playback
+    device, SDL_PutAudioStreamData / SDL_GetAudioStreamQueued for the xa2_*
+    queue and pacing contract) on every host, Windows included.
+    XBOXRECOMP_APU_BACKEND=XAUDIO2 (CMake, Windows only) restores XAudio2.
+    The SDL3 target comes from XBOXRECOMP_SDL3_TARGET (set by the parent
+    project) or find_package(SDL3). POSIX no longer needs SDL2 for audio.
+  src/input/xinput_device.c, src/input/keyboard_sdl.c, src/input/keyboard_sdl.h,
+    src/video/fb_present_sdl.c, src/video/fb_present.c, src/d3d/d3d8_gl.c,
+    src/apu/apu_core.c, src/apu/apu_xaudio2.c, CMakeLists.txt,
+    src/d3d/CMakeLists.txt, src/input/CMakeLists.txt, src/video/CMakeLists.txt,
+    src/apu/CMakeLists.txt: SDL2 -> SDL3 on POSIX hosts. The gamepad backend
+    uses SDL_Gamepad (SDL_GetGamepads / SDL_OpenGamepad, south/east/west/north
+    for A/B/X/Y), the keyboard table SDL3 key and window events, the
+    framebuffer window SDL_CreateRenderer + logical presentation, the D3D8 GL
+    window SDL3's SDL_CreateWindow. One SDL3 target (XBOXRECOMP_SDL3_TARGET,
+    resolved in the top-level CMakeLists.txt) is linked by every library; no
+    SDL2 dependency remains.
+  src/kernel/kernel_bridge.c (MIT): the stall-report thread-local uses
+    RECOMP_TLS (was __declspec(thread), MSVC only).
+  src/platform/win32_compat.c, src/platform/win32_compat.h (MIT): GetThreadId,
+    InterlockedExchange64 and InterlockedAdd64 for POSIX hosts (used by
+    kernel_bridge.c).
+  src/kernel/xbox_memory_layout.c (MIT): the AC'97 bus-master write trap arms
+    with mprotect on Linux x86-64 as well as arm64 (the decoder,
+    xbox_Ac97PosixFault, already covered both); x86-64 Linux fell into the
+    Win32 VEH branch, the trap never armed, and DirectSound's channel reset
+    spun forever.
+  src/platform/win32_compat.c (MIT): VirtualAlloc at a fixed address checks
+    the address mmap returned whether or not the headers define
+    MAP_FIXED_NOREPLACE (kernels before 4.17, common on Android, take the flag
+    as a hint), and registers the mapping only once it is accepted.
+  src/kernel/CMakeLists.txt: POSIX hosts no longer require OpenSSL (the Xc*
+    crypto in kernel_crypto.c is a software implementation; nothing used it).
+  The parent project turns XBOXRECOMP_BUILD_D3D8 off on Android (d3d8_gl.c
+    needs libepoxy; the title does not use the D3D8 layer). No file change.
+  src/platform/win32_compat.c (MIT): Android (Bionic, API 29) shims for
+    pthread_{get,set}affinity_np (sched_{get,set}affinity on the thread's
+    tid), explicit_bzero and memfd_create (syscall); TerminateThread skips
+    pthread_cancel there (Bionic has no thread cancellation).
+  src/kernel/xbox_memory_layout.c (MIT): the nv2a-ack/executor thread backs
+    off when idle instead of yielding forever: it keeps yielding while the
+    title submits (a new DMA_PUT, or a kickoff busy bit to clear) and for
+    2 ms after, then sleeps 250 us per pass, and 1 ms per pass after 20 ms
+    quiet (Windows: Sleep(1)). RECOMP_NV2A_SPIN=1 restores the old loop.
+    nv2a_ack_busy_bits reports whether it cleared anything.
+  src/apu/apu_vp.c, src/apu/apu_state.h (LGPL-2.1-or-later, from xemu): the
+    sinc resampler pads silence after a voice's last source sample once the
+    voice has stopped (sinc_tail), so the final `half` taps of output are
+    rendered instead of dropped.
+  src/apu/apu_sdl3.c: default device buffer count 5 (was 4): 53 ms queued at
+    the high mark, the headroom disc loads needed.
+  src/kernel/kernel_bridge.c (MIT): spin_backoff: a guest thread making 2048
+    kernel calls in a row that are only IRQL raises/lowers and clock queries
+    (a spin-wait) sleeps 50 us per further such call, with the guest CPU let
+    go (Windows: SwitchToThread). RECOMP_SPIN_BACKOFF=0: off.
+  src/kernel/kernel_io.c, src/kernel/kernel.h, src/kernel/kernel_thunks.c
+    (MIT): IoDismountVolumeByName (ordinal 91, nxdk: NTSTATUS NTAPI,
+    POBJECT_STRING DeviceName). Logs the name and returns STATUS_SUCCESS
+    (STATUS_INVALID_PARAMETER for NULL); volumes are host directories, so
+    nothing is torn down. The resolver returned 0 for it before (imported by
+    MLB 2K5 and Tiger Woods PGA TOUR 2005).
+  src/kernel/kernel_file.c (MIT): NtQueryVolumeInformationFile answers
+    FileFsVolumeInformation (nxdk layout, serial 0x58424F58, no label) and
+    NtQueryInformationFile answers FileInternalInformation (file index; inode
+    on POSIX), Win32 and POSIX back ends. XAPI GetFileInformationByHandle
+    queries both before the file's size and failed without them, so Tiger
+    Woods PGA TOUR 2005 got INVALID_FILE_SIZE for every stream file
+    (sub_001786E0), its streamer never saw end of file, and LoadOnce.xbx was
+    read past its end.
+  src/kernel/kernel_file.c (MIT): Win32 xbox_NtReadFile returns
+    STATUS_END_OF_FILE with 0 bytes for an explicit offset at or past the
+    file size, before ReadFile, as the kernel does. ReadFile on a
+    FILE_FLAG_NO_BUFFERING handle (NO_INTERMEDIATE_BUFFERING) fails an
+    unaligned offset, and the end of a file usually is one; the read came
+    back STATUS_UNSUCCESSFUL and Tiger Woods PGA TOUR 2005's movie reader
+    (data\movies\eas.XBX, 512960 bytes) showed its dirty-disc screen. POSIX
+    read() already returns 0 there.
+  src/kernel/nv2a_pb_exec.c (MIT): texture format 0x1B
+    (NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_AY8, D3DFMT_LIN_AL8) decodes as
+    one byte replicated into alpha and luminance (xemu: R8 sampled RRRR),
+    and counts as one byte per texel. EA's movie player in Tiger Woods PGA
+    TOUR 2005 hands its 384x272 Y/Cb/Cr planes over in it.
+  src/kernel/nv2a_backend.h, src/kernel/nv2a_pb_exec.c (MIT): draw()
+    batches carry stages 1-3 too. Nv2aVertex gains tc[3][2], each stage's
+    texture coordinates in texels (raster_indexed: attribute 9 + stage;
+    backend_from_xf: oT1-oT3), and backend_flush fills Nv2aBatch.stage_tex
+    for each PROJECT2D/3D stage, as draw_program gets them (cube and dot
+    modes stay program-only; RECOMP_TEX_STAGES=0: stage 0 only). Tiger Woods
+    PGA TOUR 2005 composites its movie planes on stages 0-2 with a
+    pre-transformed quad; with t1-t3 reading (0,0,0,1) every frame was
+    green. Nv2aVertex is 60 bytes (was 36).
+  src/kernel/kernel_file.c (MIT): the Win32 back end no longer turns
+    XBOX_FILE_NO_INTERMEDIATE_BUFFERING into FILE_FLAG_NO_BUFFERING, and
+    xbox_NtReadFile answers a zero-length read with STATUS_SUCCESS and 0
+    bytes. Unbuffered host reads fail whenever the guest buffer, offset or
+    length is not sector aligned: Tiger Woods PGA TOUR 2005's stream reads
+    failed mid-file on some runs and its zero-length read of Load10.xbx
+    failed every time, each time ending in the title's disc-error path.
+  src/usb/ohci.c (MIT): the controller thread no longer gives up after 30 s
+    waiting for the driver to make the controller operational. Tiger Woods
+    PGA TOUR 2005 starts its USB stack only after its intro movies (51-80 s
+    in), so no gamepad was ever plugged in.
+  src/usb/ohci.c (MIT): HcInterruptStatus is set (controller thread) and
+    write-1-cleared (guest) with atomic or/and. A plain read-modify-write
+    let the guest's SF acknowledgement erase a WDH set at the same moment;
+    the driver then never took that done list, the next pass wrote a new
+    one over it in HccaDoneHead, and Tiger Woods PGA TOUR 2005's driver
+    later walked a lost descriptor into 0x7FFFFFFF. A publish over an
+    untaken list is now logged; RECOMP_USB_TRACE also dumps each done list.
+  src/usb/ohci.c (MIT): the endpoint walker claims each transfer descriptor
+    by compare-and-swapping HeadP from the value it read to the next
+    descriptor, and leaves the endpoint for the next pass (logged) if the
+    driver changed HeadP meanwhile or has set sKip; a stall sets Halted by
+    CAS too. HeadP used to be written back unconditionally after the walk,
+    restoring descriptors the driver had just unlinked; they then completed
+    a second time after being freed, and Tiger Woods PGA TOUR 2005's USB
+    driver followed their reused fields to 0x7FFFFFFF / 0x84000000 /
+    0xFFFFFFFF.
+
+Tiger Woods PGA TOUR 2005 fork (this copy, D:\TigerWoods05\third_party\xboxrecomp,
+taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
+  src/kernel/kernel_hal.c (MIT): xbox_IrqlDumpHolders also prints where each
+    raised thread is now (code-range words on its live guest stack), not only
+    where it raised. A thread stuck at DISPATCH -- the timer thread inside a
+    DPC routine that never returns -- holds every later DPC back, and the
+    raise site alone does not name the routine.

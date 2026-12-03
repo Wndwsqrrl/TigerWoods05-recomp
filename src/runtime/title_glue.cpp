@@ -8,6 +8,9 @@
 // handler, whose DPC calls fn(ctx). Here the pushbuffer executor reports it
 // and the callback runs as a DPC through a host trampoline at a synthetic VA.
 // Method 9 writes [0x1D90] to the NV2A register at offset [0x1D8C].
+//
+// Generated functions replaced here are renamed sub_X_gen in their own file
+// by src/runtime/gen_wraps.h, so every caller reaches the wrapper.
 
 #include <atomic>
 #include <chrono>
@@ -31,9 +34,9 @@ void nv2a_pb_set_software_method_hook(void (*hook)(uint32_t param, const uint32_
 recomp_func_t recomp_lookup(uint32_t xbox_va);
 }
 #if defined(_MSC_VER)
-extern "C" __declspec(thread) uint32_t g_esp;
+extern "C" __declspec(thread) uint32_t g_esp, g_eax;
 #else
-extern "C" thread_local uint32_t g_esp;
+extern "C" thread_local uint32_t g_esp, g_eax;
 #endif
 
 namespace {
@@ -57,6 +60,10 @@ std::atomic<uint32_t> g_dpc_next{0};
 
 volatile uint32_t &guest_word(uint32_t va) {
     return *reinterpret_cast<volatile uint32_t *>(static_cast<uintptr_t>(g_xbox_mem_offset) + va);
+}
+
+volatile uint8_t &guest_byte(uint32_t va) {
+    return *reinterpret_cast<volatile uint8_t *>(static_cast<uintptr_t>(g_xbox_mem_offset) + va);
 }
 
 // DeferredRoutine(Dpc, Context, Arg1 = fn, Arg2 = ctx), __stdcall: guest stack
@@ -162,6 +169,65 @@ void start_peek_thread() {
     }).detach();
 }
 }  // namespace
+
+// sub_00094800 (cdecl, no arguments, plain ret) builds geometry from the
+// render context at [0x29A4E4]. When the attract demo ends the context is
+// cleared while this still runs once more; it would then read its table
+// from page 0 and copy garbage (memcpy of 0xFB7203C0 bytes). With no
+// context there is nothing to draw: return as its ret would.
+constexpr uint32_t kRenderCtxVa = 0x0029A4E4;
+extern "C" void sub_00094800_gen(void);
+extern "C" void sub_00094800(void) {
+    if (guest_word(kRenderCtxVa) == 0) {
+        static std::atomic<int> logged{0};
+        if (logged.fetch_add(1) == 0)
+            std::fprintf(stderr, "[TW05] sub_00094800 skipped: render context [0x%08X] is null\n",
+                         kRenderCtxVa);
+        g_esp += 4;   // pop the return address
+        return;
+    }
+    sub_00094800_gen();
+}
+
+// XAPI XInputGetCapabilities (sub_00265801, stdcall: hDevice [esp+4],
+// pCaps [esp+8], returns a Win32 error). XAPI builds two XID
+// GET_CAPABILITIES control requests (output, then input report) with the
+// URB and its KEVENT on its own stack, waits 50 ms for each (sub_002664A0),
+// and on a timeout cancels and returns. A transfer the controller had
+// already retired then completed after the frame was gone: the done-queue
+// DPC added its byte count to the dead URB, which was the stream loader's
+// saved ebx (0x00F7F2F0) -- the main loop parked in state 0x0C and the boot
+// stopped after the intro movie. The answers are fixed for the pad this
+// runtime emulates, so they are filled in here without a USB round trip.
+//
+// XINPUT_CAPABILITIES as XAPI fills it (25 bytes): SubType at 0 (copied from
+// the device record, [device+0x0B]), a reserved WORD at 1 (zero), the input
+// mask XINPUT_GAMEPAD at 3 (18 bytes), the output mask XINPUT_RUMBLE at
+// 0x15. The masks are the capability reports less their 2-byte header, as
+// the toolkit's usb_gamepad.c serves them: every field, wButtons 0x00FF.
+// Devices XAPI refuses (none, being removed, access denied) still take the
+// generated path, which returns its error without a transfer.
+extern "C" void sub_00265801_gen(void);
+extern "C" void sub_00265801(void) {
+    const uint32_t sp = g_esp;
+    const uint32_t handle = guest_word(sp + 4);
+    const uint32_t caps = guest_word(sp + 8);
+    const uint32_t dev = handle ? guest_word(handle) : 0;
+    if (!dev || !caps || (guest_byte(dev + 4) & 2u) || (guest_byte(guest_word(dev + 0xE) + 0x28) & 1u)) {
+        sub_00265801_gen();
+        return;
+    }
+    static const uint8_t kInMask[18] = {0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    static const uint8_t kOutMask[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+    const uint8_t subtype = guest_byte(dev + 0xB);
+    for (uint32_t i = 0; i < 25; ++i) guest_byte(caps + i) = 0;
+    guest_byte(caps) = subtype ? subtype : 1;   // XINPUT_DEVSUBTYPE_GC_GAMEPAD
+    for (uint32_t i = 0; i < 18; ++i) guest_byte(caps + 3 + i) = kInMask[i];
+    for (uint32_t i = 0; i < 4; ++i) guest_byte(caps + 0x15 + i) = kOutMask[i];
+    g_eax = 0;      // ERROR_SUCCESS
+    g_esp += 12;    // ret 8
+}
 
 extern "C" recomp_func_t tw_title_lookup(uint32_t xbox_va) {
     return xbox_va == kTrampolineVa ? d3d_callback_trampoline : nullptr;
