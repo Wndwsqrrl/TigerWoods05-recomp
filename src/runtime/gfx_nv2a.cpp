@@ -514,6 +514,9 @@ struct Target {
     GLsync fence = nullptr;
     bool pending = false, pending_bgra = false;
     bool dirty = false;   // GPU has pixels guest memory does not
+    // Sampled as a texture: an intermediate render target (render-to-texture),
+    // never the image on screen (see present_target).
+    bool sampled = false;
     bool has_readback = false;
     uint32_t rb_check_gen = 0;   // rt_memory_unchanged: memoised per generation/readback
     uint64_t rb_check_seq = 0;
@@ -652,6 +655,9 @@ struct State {
     uint32_t feedback_w = 0, feedback_h = 0;
     std::unordered_map<uint32_t, Target> targets;   // by guest colour VA
     uint32_t current_va = 0;
+    // The last target drawn into that is not sampled as a texture: the frame
+    // the title is building for the screen (see present_target).
+    uint32_t present_va = 0;
     // Guest ranges written back since the last flip; a texture overlapping
     // one is re-hashed before its next use. rb_seq counts readbacks.
     struct RbRange { uint32_t seq, begin, end; };
@@ -1580,6 +1586,7 @@ Target *bind_target(const Nv2aSurface *surf, uint32_t zeta_va) {
     // Shaders map guest pixels through u_surface (guest size), so a scaled
     // viewport scales every draw.
     gl.glViewport(0, 0, static_cast<GLsizei>(t.sw), static_cast<GLsizei>(t.sh));
+    if (!t.sampled) s.present_va = surf->color_va;
     return &t;
 }
 
@@ -1745,8 +1752,21 @@ bool rt_memory_unchanged(uint32_t va, Target &t) {
 
 // Decoded once per generation (bumped at each flip), so a texture
 // the title rewrites or renders into is picked up within a frame.
+// Whether a texture at a target's address can be sampled from the target's
+// GPU copy: it fits inside the target, or it is a linear view of the same
+// surface (same pitch) that is larger than the part ever drawn -- a target
+// covers the surface only up to the far edge of its clip, and texels beyond
+// that were never rendered (Tiger Woods PGA TOUR 2005 composites its
+// 576x448-clipped golfer surface as a 640x480 texture).
+bool rt_covers(const Nv2aTexture *tex, const Target &t) {
+    if (tex->width <= t.width && tex->height <= t.height) return true;
+    return tex->pitch && tex->pitch == t.pitch && t.bpp &&
+           tex->width <= t.pitch / t.bpp;
+}
+
 bool bind_texture(const Nv2aTexture *tex) {
     if (!tex || !tex->width || !tex->height || tex->width > 4096 || tex->height > 4096) return false;
+    if (auto rt = s.targets.find(tex->offset); rt != s.targets.end()) rt->second.sampled = true;
     // A texture at one of our render targets is that target's pixels: sample
     // the GPU copy instead of decoding guest memory (render-to-texture).
     if (auto rt = s.targets.find(tex->offset);
@@ -1754,7 +1774,7 @@ bool bind_texture(const Nv2aTexture *tex) {
         // GPU copy is current: drawn since its readback, or guest memory
         // unchanged since then (nothing on the CPU wrote over it).
         (rt->second.dirty || rt_memory_unchanged(rt->first, rt->second)) &&
-        tex->width <= rt->second.width && tex->height <= rt->second.height) {
+        rt_covers(tex, rt->second)) {
         gl.glActiveTexture(GL_TEXTURE0);
         gl.glBindTexture(GL_TEXTURE_2D, rt->second.color);
         s.bound_tex = rt->second.color;
@@ -1773,7 +1793,7 @@ bool bind_texture(const Nv2aTexture *tex) {
     // GPU pixels and sample the copy. Guest memory would be a frame stale.
     if (auto rt = s.targets.find(tex->offset);
         rt != s.targets.end() && rt->second.fbo && rt->first == s.current_va &&
-        tex->width <= rt->second.width && tex->height <= rt->second.height) {
+        rt_covers(tex, rt->second)) {
         const Target &t = rt->second;
         gl.glActiveTexture(GL_TEXTURE0);
         if (!s.feedback_tex) gl.glGenTextures(1, &s.feedback_tex);
@@ -2249,14 +2269,31 @@ void be_flip() {
 // memory), so every target drawn this frame is written back now.
 void host_present(const Target &t);
 
+// The surface the flip shows. Not simply the last one bound: a title that
+// renders to a texture may start its next frame's off-screen pass before it
+// flips (Tiger Woods PGA TOUR 2005 draws its front-end golfer into a 640x480
+// target, composites that and the 2D menu into the back buffer, then begins
+// the next golfer pass and only then swaps), and presenting the last bound
+// target showed the golfer alone, never cleared, without background or menu.
+// The frame on screen is the last target drawn that is never sampled.
+uint32_t present_target() {
+    if (s.present_va) {
+        const auto it = s.targets.find(s.present_va);
+        if (it != s.targets.end() && it->second.fbo && !it->second.sampled) return s.present_va;
+    }
+    return s.current_va;
+}
+
 void be_present_sync() {
     if (!s.ready) return;
+    const uint32_t present_va = present_target();
     if (s.host_present) {
         // Straight to the window. Last frame's readbacks land in guest
         // memory now (their fences long passed); this frame's start.
-        const auto cur = s.targets.find(s.current_va);
+        const auto cur = s.targets.find(present_va);
         if (s.trace_active)
-            std::fprintf(stderr, "[GFXTRACE] present %08X (%zu targets)\n", s.current_va, s.targets.size());
+            std::fprintf(stderr, "[GFXTRACE] present %08X (last bound %08X, %zu targets)\n", present_va,
+                         s.current_va, s.targets.size());
         for (auto &[va, t] : s.targets)
             if (t.pending && !t.dirty) complete_readback(va, t);
         if (cur != s.targets.end() && cur->second.fbo) host_present(cur->second);
@@ -2268,9 +2305,9 @@ void be_present_sync() {
         bind_fbo(s.current_va);
         return;
     }
-    // The flip shows the surface last drawn: at a raised resolution the
-    // window gets its full-size pixels, not the guest-sized readback.
-    const auto cur = s.targets.find(s.current_va);
+    // At a raised resolution the window gets the presented surface's
+    // full-size pixels, not the guest-sized readback.
+    const auto cur = s.targets.find(present_va);
     const bool hd = s.scale != 1.0f && cur != s.targets.end() && cur->second.fbo &&
                     cur->second.dirty && cur->second.bpp == 4;
     for (auto &[va, t] : s.targets)
@@ -2303,7 +2340,7 @@ void be_present_sync() {
             p = (p & 0xFF00FF00u) | ((p & 0xFFu) << 16) | ((p >> 16) & 0xFFu);
     }
     bind_fbo(s.current_va);
-    xbox_FramebufferWindowSetHostFrame(s.current_va, s.host_frame.data(), fw, fh);
+    xbox_FramebufferWindowSetHostFrame(present_va, s.host_frame.data(), fw, fh);
 }
 
 // ---------------------------------------------------------------------------

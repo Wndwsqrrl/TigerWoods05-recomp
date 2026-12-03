@@ -815,8 +815,13 @@ static int backend_draws(void)
 static void current_surface(Nv2aSurface *out)
 {
     out->color_va        = dma_resolve(s_gpu.color_offset);
-    out->width           = s_gpu.clip_w;
-    out->height          = s_gpu.clip_h;
+    /* The surface from its origin to the far edge of the clip: titles draw
+     * in surface coordinates inside a clip that need not start at 0,0
+     * (Tiger Woods PGA TOUR 2005: 640x480 buffers clipped to 576x448 at
+     * +32,+16), so a target of the clip's size alone cut its right and
+     * bottom off and was too small to stand in for a 640x480 texture of it. */
+    out->width           = s_gpu.clip_x + s_gpu.clip_w;
+    out->height          = s_gpu.clip_y + s_gpu.clip_h;
     out->pitch           = s_gpu.pitch;
     out->bytes_per_pixel = surface_bpp();
     out->aa_sx           = s_gpu.aa_sx > 1.5f ? 2 : 1;

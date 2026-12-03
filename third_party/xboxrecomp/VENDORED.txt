@@ -312,3 +312,10 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     where it raised. A thread stuck at DISPATCH -- the timer thread inside a
     DPC routine that never returns -- holds every later DPC back, and the
     raise site alone does not name the routine.
+  src/kernel/nv2a_pb_exec.c (MIT): the surface a back end draws into
+    (current_surface) spans from the surface origin to the far edge of the
+    clip -- clip_x + clip_w by clip_y + clip_h -- instead of the clip's size
+    alone. Tiger Woods PGA TOUR 2005 draws in surface coordinates inside a
+    576x448 clip at +32,+16 of 640x480 buffers: the clip-sized target cut off
+    the right and bottom, and was too small to stand in for the 640x480
+    texture the front end composites from it.
