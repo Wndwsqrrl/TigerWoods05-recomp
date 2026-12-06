@@ -32,4 +32,11 @@ void (sub_00265801)(void);
 #define TW05_WRAP_00179E30_ (sub_00179E30)()
 void (sub_00179E30)(void);
 
+/* sub_0008DD60 (recomp_0008.c): destroy a view slot; a slot that is still
+ * the current view leaves the view on a copy of it first. */
+#define sub_0008DD60(x) TW05_WRAP_0008DD60_##x
+#define TW05_WRAP_0008DD60_void sub_0008DD60_gen(void)
+#define TW05_WRAP_0008DD60_ (sub_0008DD60)()
+void (sub_0008DD60)(void);
+
 #endif

@@ -221,6 +221,60 @@ extern "C" void sub_00179E30(void) {
     sub_00179E30_gen();
 }
 
+// View slots: four at 0x2DB1F0, 0x298 bytes apart (+0 the view object,
+// +0x284 its active flag); the current view is [[0x298834]] (0x2DBC5C),
+// pointed at a slot's object every frame by sub_00098C10. sub_0008DD60
+// destroys a slot -- frees [obj+4], [obj+8] and obj (sub_0008E010) and
+// clears the active flag -- and on the way from the front end into a round
+// it runs while that object is still the current view (from 0x99310, inside
+// the frame's view bracket). The game goes on reading [[view]+8] until the
+// view moves on, from memory the next scene's allocations fill with vertex
+// floats: a pointer of 0x7F800000, copies from wild addresses, a corrupted
+// TIB. On the console the freed blocks evidently stay intact that long.
+//
+// So before the frees, the current view is pointed at a copy of the object
+// and its two blocks in memory of our own; the game frees the originals as
+// it always did (deferring the frees instead corrupted its heap, which the
+// scene switch re-initialises) and reads intact data until it selects the
+// next view.
+extern "C" void sub_0008DD60_gen(void);
+namespace {
+constexpr uint32_t kViewSlots = 0x002DB1F0, kViewSlotSize = 0x298, kViewPtr = 0x00298834;
+constexpr uint32_t kShadowBlock = 0x400;   // past each block's size (the 0x34-byte one included)
+uint32_t g_view_shadow = 0;                // obj, [obj+4] and [obj+8] copies, kShadowBlock apart
+
+void copy_guest(uint32_t dst, uint32_t src, uint32_t n) {
+    for (uint32_t o = 0; o < n; o += 4) guest_word(dst + o) = guest_word(src + o);
+}
+}  // namespace
+
+extern "C" void sub_0008DD60(void) {
+    const uint32_t slot = guest_word(g_esp + 4);
+    const uint32_t view_ptr = guest_word(kViewPtr);
+    const uint32_t obj = slot < 4 ? static_cast<uint32_t>(guest_word(kViewSlots + slot * kViewSlotSize)) : 0;
+    if (obj && view_ptr && guest_word(view_ptr) == obj && guest_ram(obj)) {
+        if (!g_view_shadow) g_view_shadow = xbox_ContiguousAlloc(3 * kShadowBlock, 16);
+        if (g_view_shadow) {
+            const uint32_t a = guest_word(obj + 4), b = guest_word(obj + 8);
+            copy_guest(g_view_shadow, obj, kShadowBlock);
+            if (guest_ram(a)) {
+                copy_guest(g_view_shadow + kShadowBlock, a, kShadowBlock);
+                guest_word(g_view_shadow + 4) = g_view_shadow + kShadowBlock;
+            }
+            if (guest_ram(b)) {
+                copy_guest(g_view_shadow + 2 * kShadowBlock, b, kShadowBlock);
+                guest_word(g_view_shadow + 8) = g_view_shadow + 2 * kShadowBlock;
+            }
+            guest_word(view_ptr) = g_view_shadow;
+            static std::atomic<int> logged{0};
+            if (logged.fetch_add(1) < 4)
+                std::fprintf(stderr, "[TW05] view slot %u (0x%08X) destroyed while current: view kept on a copy\n",
+                             slot, obj);
+        }
+    }
+    sub_0008DD60_gen();
+}
+
 // XAPI XInputGetCapabilities (sub_00265801, stdcall: hDevice [esp+4],
 // pCaps [esp+8], returns a Win32 error). XAPI builds two XID
 // GET_CAPABILITIES control requests (output, then input report) with the

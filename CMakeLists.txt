@@ -75,6 +75,7 @@ else()
     set(TW05_GEN_WRAPS_FLAG -include "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/gen_wraps.h")
 endif()
 set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0008.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0009.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0030.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0049.c
