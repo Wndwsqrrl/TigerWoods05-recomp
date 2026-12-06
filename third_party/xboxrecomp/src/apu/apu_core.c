@@ -284,9 +284,41 @@ static int apu_call_isr(void)
  * not holding it here (apu_deliver_irq drops it before posting). If the line
  * dropped since the post, the routine reads ISTS and declines, as on
  * hardware. */
+/* RECOMP_APU_IRQ_STATS=1: every 10 s, how often the line was up at a frame,
+ * how often the routine was posted to a gate holder, run here, and claimed.
+ * A DirectSound that streams slowly shows here as a line that is up far more
+ * often than it is serviced. */
+static volatile long s_irq_up, s_irq_posted, s_irq_held, s_irq_run_here, s_irq_run_holder, s_irq_claimed;
+extern uint64_t xbox_HostNowNs(void);
+static void apu_irq_report(void)
+{
+    static int on = -1;
+    static uint64_t last;
+    uint64_t now;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_APU_IRQ_STATS");
+        on = e && *e == '1';
+    }
+    if (!on)
+        return;
+    now = xbox_HostNowNs();
+    if (!last)
+        last = now;
+    if (now - last < 10000000000ull)
+        return;
+    last = now;
+    fprintf(stderr, "[APU] irq/10s: line up %ld, posted %ld, held off %ld, run here %ld, run by holder %ld, claimed %ld\n",
+            InterlockedExchange(&s_irq_up, 0), InterlockedExchange(&s_irq_posted, 0),
+            InterlockedExchange(&s_irq_held, 0), InterlockedExchange(&s_irq_run_here, 0),
+            InterlockedExchange(&s_irq_run_holder, 0), InterlockedExchange(&s_irq_claimed, 0));
+    fflush(stderr);
+}
+
 static void apu_isr_on_holder(void)
 {
-    apu_call_isr();
+    InterlockedIncrement(&s_irq_run_holder);
+    if (apu_call_isr() > 0)
+        InterlockedIncrement(&s_irq_claimed);
 }
 
 static void apu_deliver_irq(MCPXAPUState *d)
@@ -299,8 +331,10 @@ static void apu_deliver_irq(MCPXAPUState *d)
     uint32_t kint, routine;
     int slot, how;
 
+    apu_irq_report();
     if (!InterlockedCompareExchange(&s_irq_line, 0, 0))
         return;
+    InterlockedIncrement(&s_irq_up);
     kint = xbox_GetConnectedInterrupt(APU_VECTOR);
     if (!kint)
         return;
@@ -327,6 +361,7 @@ static void apu_deliver_irq(MCPXAPUState *d)
     if (xbox_IrqSafePointsOn()) {
         how = xbox_IrqPost(XBOX_IRQ_APU);
         if (how == XBOX_IRQ_POSTED) {
+            InterlockedIncrement(&s_irq_posted);
             qemu_mutex_lock(&d->lock);
             return;
         }
@@ -356,7 +391,9 @@ static void apu_deliver_irq(MCPXAPUState *d)
     if (slot >= 0) {
         g_esp = XBOX_WORKER_STACK_TOP(slot);
         g_eax = g_ecx = g_edx = g_ebx = g_esi = g_edi = 0;
-        apu_call_isr();
+        InterlockedIncrement(&s_irq_run_here);
+        if (apu_call_isr() > 0)
+            InterlockedIncrement(&s_irq_claimed);
         xbox_worker_stack_free(slot);
     }
     if (how == XBOX_IRQ_GATED)

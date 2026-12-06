@@ -336,3 +336,31 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     when the chain names a new object (a scene object rebuilt on the way into
     a level); the vectored handler is installed once. The move is not atomic
     with a write in flight on the old page: a bring-up tool, as before.
+  src/kernel/xbox_memory_layout.c, kernel_guest_cpu.c, kernel.h (MIT):
+    RECOMP_WATCHDOG_TRIGGER=<file> samples whenever that file appears (and
+    deletes it) without exiting. A sample now also prints the DPC queue, the
+    dispatch-gate and guest-CPU owners, the mirrored D3D fence (submitted,
+    word, PGRAPH 0x400B10 latch) and every registered thread's esp with the
+    code addresses on its stack (xbox_GuestThreadRegister /
+    xbox_GuestThreadSample; guest threads register at xbox_GuestCpuJoin, the
+    timer thread at start).
+  src/kernel/kernel_bridge.c (MIT): RECOMP_DPC_STATS=1 prints every 10 s the
+    DPCs run, drains that found the gate busy, the longest queue wait and the
+    longest single run (with routines), and a monitor names the timer
+    thread's guest stack when one DPC has run over 150 ms. PendingDpc carries
+    its queue time. The monitor suspends the timer thread first and prints
+    its host instruction pointer and host stack return addresses (exe RVAs)
+    after resuming it, so a stall in host code (a lock, a write) is named.
+  src/apu/apu_core.c (LGPL-2.1-or-later, xemu-derived): RECOMP_APU_IRQ_STATS=1
+    prints every 10 s how often the APU line was up at a frame, posted, run
+    here or by the gate holder, and claimed.
+  src/apu/apu_mmio_hook.c (LGPL-2.1-or-later, xemu-derived): RECOMP_APU_TRACE
+    is read once instead of by getenv on every trapped access (the CRT's
+    environment lock, taken by every thread that touches the APU, the USB
+    done-queue DPC's XGSCNT read among them).
+  src/usb/ohci.c (MIT): interrupt-IN endpoints are polled at a fixed interval,
+    RECOMP_USB_POLL_MS (default 8 ms, 125 Hz; 0 = every pass), one
+    descriptor per endpoint per poll and each endpoint once per sweep however
+    many HCCA slots it hangs off; control and bulk lists unchanged. With the
+    existing hold-off while WDH is pending, completions never outrun the
+    driver's HccaDoneHead drain.

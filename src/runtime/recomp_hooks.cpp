@@ -85,7 +85,7 @@ extern "C" void recomp_icall_not_code_log(uint32_t va) {
 
 extern "C" void recomp_unimpl(const char *text, uint32_t va) {
     static int printed;
-    const bool trap = env_on("RECOMP_UNIMPL_TRAP");
+    static const bool trap = env_on("RECOMP_UNIMPL_TRAP");
     if (printed < 50 || trap) {
         ++printed;
         std::fprintf(stderr, "[UNIMPL] `%s` at 0x%08" PRIX32 " executed as no-op\n", text, va);

@@ -818,6 +818,8 @@ enum {
 int      xbox_GuestCpuOn(void);
 void     xbox_GuestCpuReloadConfig(void);       /* tests, after changing the environment */
 void     xbox_GuestCpuJoin(void);
+void     xbox_GuestThreadRegister(void);   /* host thread running guest code: watchdog-visible */
+int      xbox_GuestThreadSample(int i, unsigned long *tid, uint32_t *esp); /* watchdog: thread i, 0 past the end */
 void     xbox_GuestCpuPart(void);
 int      xbox_GuestCpuHeld(void);
 int      xbox_GuestCpuIsGuestThread(void);

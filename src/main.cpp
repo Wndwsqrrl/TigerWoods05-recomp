@@ -57,6 +57,7 @@ extern "C" thread_local uint32_t g_esp;
 
 // src/platform: MMIO fault routing and crash reports.
 void tw_install_fault_handler();
+void tw_async_log_start();   // stdout/stderr through a relay thread
 
 namespace fs = std::filesystem;
 
@@ -153,6 +154,7 @@ std::vector<char> read_file(const fs::path &p) {
 int main(int argc, char **argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
+    tw_async_log_start();   // TW05_SYNC_LOG=1: write directly
     apply_title_defaults();
 
     const fs::path game_dir = fs::absolute(argc > 1 ? argv[1] : "game_data");

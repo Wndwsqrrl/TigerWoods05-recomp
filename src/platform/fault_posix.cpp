@@ -3,6 +3,7 @@
 // prints guest register state for real crashes. The counterpart of
 // fault_win32.cpp; platform code lives here, outside src/runtime.
 
+#include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 extern "C" {
 int xbox_PosixMmioFault(void *ucv, uintptr_t fault);
@@ -68,7 +70,63 @@ void exit_report() {
     std::fflush(stderr);
 }
 
+// Asynchronous stdout/stderr, as in fault_win32.cpp: the descriptors write
+// into a pipe and a relay thread does the real (possibly slow) writes, so a
+// log line never holds a guest thread or the DPC thread.
+int g_relay_rd[2] = {-1, -1};
+
+void log_relay_fd(int fd, int &rd_out) {
+    int p[2];
+    const int out = dup(fd);
+    if (out < 0) return;
+    if (pipe(p) != 0) {
+        close(out);
+        return;
+    }
+#ifdef F_SETPIPE_SZ
+    fcntl(p[1], F_SETPIPE_SZ, 1 << 20);
+#endif
+    const int rd = p[0];
+    try {
+        std::thread([rd, out] {
+            char buf[1 << 16];
+            for (;;) {
+                const ssize_t n = read(rd, buf, sizeof buf);
+                if (n <= 0) break;
+                for (ssize_t off = 0; off < n;) {
+                    const ssize_t w = write(out, buf + off, static_cast<size_t>(n - off));
+                    if (w <= 0) return;
+                    off += w;
+                }
+            }
+        }).detach();
+    } catch (...) {
+        close(p[0]);
+        close(p[1]);
+        close(out);
+        return;
+    }
+    dup2(p[1], fd);
+    close(p[1]);
+    rd_out = rd;
+}
+
 }  // namespace
+
+void tw_async_log_start() {
+    const char *e = std::getenv("TW05_SYNC_LOG");
+    if (e && *e && *e != '0') return;
+    std::fflush(stdout);
+    std::fflush(stderr);
+    log_relay_fd(1, g_relay_rd[0]);
+    log_relay_fd(2, g_relay_rd[1]);
+}
+
+void tw_async_log_drain() {
+    std::fflush(stdout);
+    std::fflush(stderr);
+    if (g_relay_rd[0] >= 0 || g_relay_rd[1] >= 0) usleep(50000);
+}
 
 void tw_install_fault_handler() {
     struct sigaction sa;

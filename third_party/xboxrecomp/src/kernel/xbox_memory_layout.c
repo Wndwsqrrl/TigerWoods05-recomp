@@ -2454,19 +2454,18 @@ void xbox_PeekSample(const char *label)
     fflush(stderr);
 }
 
-static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+/* One sample of the main guest thread: registers, recent indirect calls,
+ * RECOMP_PEEK, the pushbuffer pointers and the stack (GS lines). */
+static void watchdog_sample(const char *why)
 {
     const uint8_t *mem;
     uint32_t esp, i;
 
-    (void)unused;
-    Sleep(s_watchdog_secs * 1000u);
-
     mem = (const uint8_t *)g_memory_offset;
     esp = s_watchdog_esp ? *s_watchdog_esp : 0;
-    fprintf(stderr, "[WATCHDOG] no exit after %us; guest esp=0x%08X\n"
+    fprintf(stderr, "[WATCHDOG] %s; guest esp=0x%08X\n"
             "  regs: eax=%08X ecx=%08X edx=%08X ebx=%08X esi=%08X edi=%08X\n",
-            s_watchdog_secs, esp,
+            why, esp,
             s_watchdog_regs[0] ? *s_watchdog_regs[0] : 0,
             s_watchdog_regs[1] ? *s_watchdog_regs[1] : 0,
             s_watchdog_regs[2] ? *s_watchdog_regs[2] : 0,
@@ -2497,6 +2496,48 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
      * CPU loop polling a global is exactly the case neither of those covers.
      */
     xbox_PeekSample("peek");
+    /* Who could run next: a DPC still queued with the gate or the CPU held
+     * is a deferred routine starved, not a title waiting on itself. */
+    fprintf(stderr, "  DPC queued %d; dispatch gate owner tid %lu; guest CPU owner tid %lu, %d waiting\n",
+            xbox_DpcPending(), xbox_DispatchGateOwner(), xbox_GuestCpuOwner(),
+            xbox_GuestCpuWaiting());
+    /* The mirrored D3D fence: what was submitted, what the word says and
+     * what PGRAPH's kick latch says. A wait on the GPU that never ends
+     * shows here as a pair that does not converge. */
+    if (g_fence_mirror_count) {
+        uint32_t dva = g_fence_mirrors[0].device_ptr_va, dev = 0, put = 0, word = 0, wva = 0;
+        volatile uint32_t *latch = xbox_Nv2aRegPtr(0x400B10);
+        if (fence_readable(dva, 4))
+            dev = *(const uint32_t *)(mem + dva);
+        if (dev && fence_readable(dev + g_fence_mirrors[0].put_off, 4))
+            put = *(const uint32_t *)(mem + dev + g_fence_mirrors[0].put_off);
+        wva = xbox_Nv2aFenceWordVa();
+        if (wva)
+            word = *(const uint32_t *)(mem + wva);
+        fprintf(stderr, "  fence: submitted %08X, word %08X @%08X, latch %08X\n",
+                put, word, wva, latch ? *latch : 0);
+    }
+    /* Every guest thread: its esp and the code addresses on its stack. */
+    {
+        int ti;
+        unsigned long tid;
+        uint32_t tesp;
+        for (ti = 0; xbox_GuestThreadSample(ti, &tid, &tesp); ti++) {
+            uint32_t k, shown = 0;
+            fprintf(stderr, "  thread %lu esp=%08X:", tid, tesp);
+            for (k = 0; k < 512 && shown < 16 && tesp; k++) {
+                uint32_t a = tesp + k * 4, v;
+                if (!peek_readable(a))
+                    break;
+                v = *(const uint32_t *)(mem + a);
+                if (v >= 0x00011000u && v < 0x002C0000u) {
+                    fprintf(stderr, " %08X", v);
+                    shown++;
+                }
+            }
+            fprintf(stderr, "\n");
+        }
+    }
     /* The pushbuffer pointers, unconditionally.
      *
      * "Extend the table as more handshakes turn up -- run the title and the
@@ -2539,6 +2580,16 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
                     (unsigned)hi, (unsigned)lo);
         fflush(stderr);
     }
+}
+
+static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+{
+    char why[64];
+
+    (void)unused;
+    Sleep(s_watchdog_secs * 1000u);
+    snprintf(why, sizeof why, "no exit after %us", s_watchdog_secs);
+    watchdog_sample(why);
     /* _exit skips atexit: finalise a RECOMP_AUDIO_WAV dump here, or up to
      * its last second is past the header. Bounded, in case the frame
      * thread is wedged inside a write. */
@@ -2547,11 +2598,41 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
     return 0;
 }
 
+/* RECOMP_WATCHDOG_TRIGGER=<file>: sample whenever that file appears (it is
+ * deleted after each sample) and keep running -- for a pause that ends, or a
+ * hang worth sampling more than once, where the timed watchdog's single
+ * sample and exit come at the wrong moment. */
+static DWORD WINAPI xbox_watchdog_trigger_thread(LPVOID path)
+{
+    unsigned n = 0;
+    for (;;) {
+        Sleep(250);
+        if (GetFileAttributesA((const char *)path) == INVALID_FILE_ATTRIBUTES)
+            continue;
+        DeleteFileA((const char *)path);
+        {
+            char why[48];
+            snprintf(why, sizeof why, "sample %u on request", ++n);
+            watchdog_sample(why);
+        }
+    }
+}
+
 void xbox_WatchdogStart(void)
 {
     const char *secs = getenv("RECOMP_WATCHDOG_SECS");
+    const char *trig = getenv("RECOMP_WATCHDOG_TRIGGER");
     HANDLE h;
 
+    s_watchdog_esp = &g_esp;
+    s_watchdog_regs[0] = &g_eax; s_watchdog_regs[1] = &g_ecx;
+    s_watchdog_regs[2] = &g_edx; s_watchdog_regs[3] = &g_ebx;
+    s_watchdog_regs[4] = &g_esi; s_watchdog_regs[5] = &g_edi;
+    if (trig && *trig) {
+        h = CreateThread(NULL, 0, xbox_watchdog_trigger_thread, (LPVOID)trig, 0, NULL);
+        if (h)
+            CloseHandle(h);
+    }
     if (!secs || !*secs)
         return;
     s_watchdog_secs = (unsigned)atoi(secs);

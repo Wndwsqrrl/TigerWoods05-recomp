@@ -47,6 +47,7 @@
  * (ms) prints each turn held at least that long and where it ended.
  */
 #include "kernel.h"
+#include "xbox_memory_layout.h"   /* RECOMP_TLS */
 #include "platform/host_time.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -326,8 +327,47 @@ static int ordinal_may_block(uint32_t ordinal)
 
 /* ── The entry points (kernel.h) ─────────────────────────── */
 
+/* Every guest thread's stack pointer, for the watchdog's per-thread sample:
+ * the registers are thread-local, so a hang on a thread other than the one
+ * that started the watchdog was invisible to it. Slots are never freed; a
+ * thread that ended leaves a stale entry the sample marks by tid. */
+extern RECOMP_TLS uint32_t g_esp;
+#define GUEST_THREADS_MAX 64
+static volatile LONG s_thread_n;
+static struct { unsigned long tid; volatile uint32_t *esp; } s_threads[GUEST_THREADS_MAX];
+static XBOX_THREAD_LOCAL int t_registered;
+
+int xbox_GuestThreadSample(int i, unsigned long *tid, uint32_t *esp)
+{
+    if (i < 0 || i >= (int)s_thread_n || i >= GUEST_THREADS_MAX || !s_threads[i].esp)
+        return 0;
+    *tid = s_threads[i].tid;
+    *esp = *s_threads[i].esp;
+    return 1;
+}
+
+void xbox_GuestThreadRegister(void)
+{
+    if (!t_registered) {
+        LONG i = InterlockedIncrement(&s_thread_n) - 1;
+        t_registered = 1;
+        if (i < GUEST_THREADS_MAX) {
+            s_threads[i].tid = GetCurrentThreadId();
+            s_threads[i].esp = &g_esp;
+        }
+    }
+}
+
 void xbox_GuestCpuJoin(void)
 {
+    if (!t_registered) {
+        LONG i = InterlockedIncrement(&s_thread_n) - 1;
+        t_registered = 1;
+        if (i < GUEST_THREADS_MAX) {
+            s_threads[i].tid = GetCurrentThreadId();
+            s_threads[i].esp = &g_esp;
+        }
+    }
     t_guest = 1;
     if (xbox_GuestCpuOn() && !t_held)
         guest_cpu_acquire(0);

@@ -2666,7 +2666,7 @@ static void bridge_KeRemoveQueueDpc(void);   /* defined with the queue */
  * DPC ordering beyond "after the ISR".
  */
 #define XBOX_MAX_PENDING_DPC 64
-typedef struct { uint32_t dpc, arg1, arg2; } PendingDpc;
+typedef struct { uint32_t dpc, arg1, arg2; uint64_t t_ns; } PendingDpc;
 static PendingDpc g_dpc_queue[XBOX_MAX_PENDING_DPC];
 static volatile LONG g_dpc_head, g_dpc_tail;
 
@@ -2720,6 +2720,7 @@ int xbox_DpcQueue(uint32_t dpc, uint32_t arg1, uint32_t arg2)
     g_dpc_queue[tail].dpc  = dpc;
     g_dpc_queue[tail].arg1 = arg1;
     g_dpc_queue[tail].arg2 = arg2;
+    g_dpc_queue[tail].t_ns = xbox_HostNowNs();
     BRIDGE_MEM8(dpc + 2) = 1;
     g_dpc_tail = next;
     LeaveCriticalSection(&g_dpc_lock);
@@ -3341,9 +3342,125 @@ static int dpc_pop(PendingDpc *d)
 /* Run whatever is queued. Called from the timer thread, which has the guest
  * stack and TIB that a deferred routine needs. Returns 1 when it stopped on
  * a busy gate with DPCs still queued; *ran counts the DPCs it ran. */
+/* RECOMP_DPC_STATS=1: every 10 s, the DPCs run, the drains that found the
+ * gate busy, and the longest a DPC waited in the queue (with its routine). */
+static volatile LONG s_dpcst_run, s_dpcst_busy;
+static uint64_t s_dpcst_max_ns;
+static uint32_t s_dpcst_max_routine;
+static uint64_t s_dpcst_run_max_ns;
+/* The DPC running now on the timer thread, for the long-DPC monitor. */
+static volatile uint64_t s_dpc_run_t0;
+static volatile uint32_t s_dpc_run_routine;
+static volatile uint32_t *s_dpc_thread_esp;
+static HANDLE s_dpc_thread;
+static DWORD WINAPI dpc_long_monitor(LPVOID unused)
+{
+    uint64_t reported = 0;
+    (void)unused;
+    for (;;) {
+        uint64_t t0 = s_dpc_run_t0;
+        Sleep(30);
+        if (t0 && t0 == s_dpc_run_t0 && xbox_HostNowNs() - t0 > 150000000ull) {
+            /* Host side first, with the thread suspended and nothing printed
+             * meanwhile (it may hold the CRT's stream lock): the instruction
+             * pointer, and return-address candidates on the host stack as
+             * RVAs in the exe, for a long DPC whose guest frame has no loop. */
+            uintptr_t rip = 0, rvas[24];
+            unsigned nrva = 0, k, shown = 0;
+            uint32_t esp;
+            uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
+            if (reported == t0)
+                continue;
+            reported = t0;
+            if (s_dpc_thread && SuspendThread(s_dpc_thread) != (DWORD)-1) {
+                CONTEXT c;
+                memset(&c, 0, sizeof(c));
+                c.ContextFlags = CONTEXT_CONTROL;
+                if (GetThreadContext(s_dpc_thread, &c)) {
+                    const uintptr_t *sp = (const uintptr_t *)c.Rsp;
+                    rip = c.Rip;
+                    __try {
+                        for (k = 0; k < 2048 && nrva < 24; k++) {
+                            uintptr_t v = sp[k];
+                            if (v > base && v < base + 0x8000000u)
+                                rvas[nrva++] = v - base;
+                        }
+                    } __except (EXCEPTION_EXECUTE_HANDLER) {
+                    }
+                }
+                ResumeThread(s_dpc_thread);
+            }
+            esp = s_dpc_thread_esp ? *s_dpc_thread_esp : 0;
+            fprintf(stderr, "  [DPC] routine 0x%08X running %.0f ms; timer thread esp=%08X:",
+                    s_dpc_run_routine, (xbox_HostNowNs() - t0) / 1e6, esp);
+            for (k = 0; k < 256 && shown < 20 && esp >= 0x10000u && esp < 0x04000000u; k++) {
+                uint32_t v = BRIDGE_MEM32(esp + k * 4);
+                if (v >= 0x00011000u && v < 0x002C0000u) {
+                    fprintf(stderr, " %08X", v);
+                    shown++;
+                }
+            }
+            fprintf(stderr, "\n  [DPC]   host rip=%p (exe rva %llX) stack rvas:",
+                    (void *)rip, (unsigned long long)(rip - base));
+            for (k = 0; k < nrva; k++)
+                fprintf(stderr, " %llX", (unsigned long long)rvas[k]);
+            fprintf(stderr, "\n");
+            fflush(stderr);
+        }
+    }
+    return 0;
+}
+static uint32_t s_dpcst_run_max_routine;
+static void dpc_stats_note(const PendingDpc *d)
+{
+    uint64_t w = xbox_HostNowNs() - d->t_ns;
+    InterlockedIncrement(&s_dpcst_run);
+    if (w > s_dpcst_max_ns) {
+        s_dpcst_max_ns = w;
+        s_dpcst_max_routine = d->dpc ? BRIDGE_MEM32(d->dpc + 12) : 0;
+    }
+}
+static void dpc_stats_report(void)
+{
+    static int on = -1;
+    static uint64_t last;
+    uint64_t now;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_DPC_STATS");
+        on = e && *e == '1';
+        if (on) {
+            HANDLE h;
+            s_dpc_thread_esp = &g_esp;
+            DuplicateHandle(GetCurrentProcess(), GetCurrentThread(),
+                            GetCurrentProcess(), &s_dpc_thread,
+                            THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0);
+            h = CreateThread(NULL, 0, dpc_long_monitor, NULL, 0, NULL);
+            if (h)
+                CloseHandle(h);
+        }
+    }
+    if (!on)
+        return;
+    now = xbox_HostNowNs();
+    if (!last)
+        last = now;
+    if (now - last < 10000000000ull)
+        return;
+    last = now;
+    fprintf(stderr, "  [DPC] 10s: ran %ld, gate busy %ld, longest wait %.1f ms (routine 0x%08X), longest run %.1f ms (routine 0x%08X), queued now %d\n",
+            InterlockedExchange(&s_dpcst_run, 0), InterlockedExchange(&s_dpcst_busy, 0),
+            s_dpcst_max_ns / 1e6, s_dpcst_max_routine, s_dpcst_run_max_ns / 1e6,
+            s_dpcst_run_max_routine, g_dpc_head != g_dpc_tail);
+    s_dpcst_run_max_ns = 0;
+    fflush(stderr);
+    s_dpcst_max_ns = 0;
+    s_dpcst_max_routine = 0;
+}
+
 static int kernel_drain_dpcs(int *ran)
 {
     *ran = 0;
+    dpc_stats_report();
     for (;;) {
         PendingDpc d;
         /* A DPC runs only while the one-CPU gate is free (no thread at
@@ -3355,14 +3472,28 @@ static int kernel_drain_dpcs(int *ran)
         if (!xbox_DispatchGateTryEnter()) {
             /* An unlocked look: a DPC queued just after is picked up by the
              * next pass anyway. */
+            if (g_dpc_head != g_dpc_tail)
+                InterlockedIncrement(&s_dpcst_busy);
             return g_dpc_head != g_dpc_tail;
         }
         if (!dpc_pop(&d)) {
             xbox_DispatchGateLeave();
             return 0;
         }
-        if (d.dpc && kernel_run_dpc(d.dpc, d.arg1, d.arg2))
-            (*ran)++;
+        dpc_stats_note(&d);
+        {
+            uint64_t t0 = xbox_HostNowNs(), dt;
+            s_dpc_run_routine = d.dpc ? BRIDGE_MEM32(d.dpc + 12) : 0;
+            s_dpc_run_t0 = t0;
+            if (d.dpc && kernel_run_dpc(d.dpc, d.arg1, d.arg2))
+                (*ran)++;
+            s_dpc_run_t0 = 0;
+            dt = xbox_HostNowNs() - t0;
+            if (dt > s_dpcst_run_max_ns) {
+                s_dpcst_run_max_ns = dt;
+                s_dpcst_run_max_routine = d.dpc ? BRIDGE_MEM32(d.dpc + 12) : 0;
+            }
+        }
         xbox_DispatchGateLeave();
     }
 }
@@ -3385,9 +3516,11 @@ int xbox_DpcDrainHere(void)
     int ran = 0;
     PendingDpc d;
 
-    while (dpc_pop(&d))
+    while (dpc_pop(&d)) {
+        dpc_stats_note(&d);
         if (d.dpc && kernel_run_dpc(d.dpc, d.arg1, d.arg2))
             ran++;
+    }
     return ran;
 }
 
@@ -3781,6 +3914,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
             return 0;
         }
         g_fs_base = tib;
+        xbox_GuestThreadRegister();   /* timer thread: the DPCs run here */
     }
 
     if (!kernel_timer_paced()) {

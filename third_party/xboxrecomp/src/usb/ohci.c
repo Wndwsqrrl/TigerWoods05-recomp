@@ -175,6 +175,9 @@ typedef struct {
     int      index;
     int      periodic_seen;
     int      ple_seen;
+    ULONGLONG periodic_due_ms;          /* next interrupt-IN poll (host ms) */
+    uint32_t periodic_eds[32];          /* EDs already served this poll    */
+    int      periodic_neds;
     /* Bumped every time the driver writes HcInterruptStatus. The interrupt
      * thread watches it to tell a source nobody is servicing from one that
      * is simply busy -- see the delivery loop. */
@@ -768,7 +771,8 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
  * delivers its reports on an interrupt endpoint, and those EDs hang off the
  * HCCA interrupt table rather than HcControlHeadED. Walking only the control
  * list enumerates a device perfectly and then never hears from it again. */
-static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
+static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head,
+                         int per_ed)
 {
     int completed = 0, guard = 0;
 
@@ -787,6 +791,17 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
                 fflush(stderr);
             }
         }
+        if (per_ed == 1) {
+            /* Periodic: one endpoint hangs off several HCCA slots (the
+             * interrupt tree), and it is polled once per sweep, not once per
+             * slot it appears in. */
+            int k, dup = 0;
+            for (k = 0; k < hc->periodic_neds; k++)
+                if (hc->periodic_eds[k] == ed) { dup = 1; break; }
+            if (dup) { ed = rd32(ed + 12) & ED_PTR_MASK; continue; }
+            if (hc->periodic_neds < 32)
+                hc->periodic_eds[hc->periodic_neds++] = ed;
+        }
         if (ed0 & ED_SKIP) { ed = rd32(ed + 12) & ED_PTR_MASK; continue; }
         if (head & ED_HEAD_HALT) { ed = rd32(ed + 12) & ED_PTR_MASK; continue; }
 
@@ -800,7 +815,7 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
          * freed them: Tiger Woods PGA TOUR 2005's driver then followed their
          * reused fields to 0x7FFFFFFF, 0x84000000 and 0xFFFFFFFF. */
         while ((head & ED_PTR_MASK) != tail
-            && guest_ok(head & ED_PTR_MASK, 16) && ++tguard < 64) {
+            && guest_ok(head & ED_PTR_MASK, 16) && ++tguard <= per_ed) {
             uint32_t td = head & ED_PTR_MASK;
             uint32_t next = rd32(td + 8) & ED_PTR_MASK;
             uint32_t claimed = next | (head & ED_HEAD_TOGGLE);
@@ -885,7 +900,7 @@ static void ohci_publish_done(OhciController *hc, uint32_t done_head)
 static int ohci_run_control_list(OhciController *hc, uint32_t *done_head)
 {
     return ohci_walk_eds(hc, hc->reg[HcControlHeadED / 4] & ED_PTR_MASK,
-                         done_head);
+                         done_head, 63);
 }
 
 /* The periodic list for the current frame.
@@ -902,6 +917,27 @@ static int ohci_run_periodic_list(OhciController *hc, uint32_t *done_head)
 
     if (!hcca)
         return 0;
+    /* The poll interval: an interrupt-IN endpoint completes at most one
+     * transfer per bInterval, as a full-speed device on real hardware does
+     * (RECOMP_USB_POLL_MS, default 8 ms = 125 Hz; 0 = every pass). Each
+     * endpoint gives up one descriptor per poll, so a driver that queues
+     * several never gets them back in a burst; and the service loop already
+     * holds off while a done list is waiting in HccaDoneHead (WDH pending),
+     * so completions never arrive faster than the driver takes them. */
+    {
+        static int poll_ms = -1;
+        ULONGLONG now = GetTickCount64();
+        if (poll_ms < 0) {
+            const char *e = getenv("RECOMP_USB_POLL_MS");
+            poll_ms = e && *e ? atoi(e) : 8;
+            if (poll_ms < 0) poll_ms = 0;
+            if (poll_ms > 255) poll_ms = 255;
+        }
+        if (poll_ms && now < hc->periodic_due_ms)
+            return 0;
+        hc->periodic_due_ms = now + (ULONGLONG)poll_ms;
+    }
+    hc->periodic_neds = 0;
     /* Every slot, not the one the frame counter happens to land on.
      *
      * A tick covers twenty frames, and stepping the counter by twenty means
@@ -925,7 +961,7 @@ static int ohci_run_periodic_list(OhciController *hc, uint32_t *done_head)
                     "info=%08X\n", hc->index, slot, ed, rd32(ed));
             fflush(stderr);
         }
-        completed += ohci_walk_eds(hc, ed, done_head);
+        completed += ohci_walk_eds(hc, ed, done_head, 1);
     }
 
     /* RECOMP_USB_STATS: one line every five seconds -- transfers the
@@ -1318,7 +1354,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
         if ((control & 0x20u)
          && guest_ok(hc->reg[HcBulkHeadED / 4] & ED_PTR_MASK, 16)) {
             if (ohci_walk_eds(hc, hc->reg[HcBulkHeadED / 4] & ED_PTR_MASK,
-                              &pass_done))
+                              &pass_done, 63))
                 hc->reg[HcCommandStatus / 4] &= ~0x04u;   /* BLF consumed */
         }
 
