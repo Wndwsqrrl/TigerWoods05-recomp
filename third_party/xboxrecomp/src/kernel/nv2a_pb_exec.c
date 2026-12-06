@@ -145,6 +145,13 @@ static uint32_t dma_resolve(uint32_t offset)
     return offset;                         /* nothing better to offer */
 }
 
+/* For a back end that writes surfaces back to guest memory itself (its
+ * readbacks): the same refusal, without the message. 1 = safe to write. */
+int nv2a_pb_surface_writable(uint32_t base, uint32_t bytes)
+{
+    return !surface_hits_image(base, bytes);
+}
+
 static int surface_write_refused(uint32_t base, uint32_t bytes, const char *what)
 {
     static int said;

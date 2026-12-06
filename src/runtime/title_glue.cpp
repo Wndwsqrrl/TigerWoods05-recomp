@@ -170,32 +170,55 @@ void start_peek_thread() {
 }
 }  // namespace
 
-// sub_00094800 (cdecl, no arguments, plain ret) builds geometry from the
-// render context at [0x29A4E4]. When the attract demo ends the context is
-// cleared while this still runs once more; it would then read its table
-// from page 0 and copy garbage (memcpy of 0xFB7203C0 bytes). With no
-// context there is nothing to draw: return as its ret would.
+// sub_00094800 (cdecl; scene node render callback, reached through the
+// descriptor table at 0x2988BC from sub_000921A0) sorts terrain vertices into
+// buckets in the static render context at [0x29A4E4] (0x002E1E40) and packs
+// them with the title's memcpy into the vertex block named by its second
+// argument. While the context pointer is still null (boot) there is nothing
+// to draw: return as its ret would.
 constexpr uint32_t kRenderCtxVa = 0x0029A4E4;
 extern "C" void sub_00094800_gen(void);
-// The context can also be published but already torn down: its vertex
-// buffer pointers (+0x350 begin, +0x354 end) then hold junk (0x500 seen),
-// and the copy at 0x95182 reads from there. Skip unless both are RAM.
 static bool guest_ram(uint32_t p) {
     return (p >= 0x00010000u && p < 0x08000000u) || (p >= 0x80000000u && p < 0x88000000u);
 }
+thread_local bool t_in_94800 = false;
 extern "C" void sub_00094800(void) {
-    const uint32_t ctx = guest_word(kRenderCtxVa);
-    const uint32_t vb_begin = ctx ? static_cast<uint32_t>(guest_word(ctx + 0x350)) : 0;
-    const uint32_t vb_end = ctx ? static_cast<uint32_t>(guest_word(ctx + 0x354)) : 0;
-    if (ctx == 0 || !guest_ram(vb_begin) || !guest_ram(vb_end) || vb_end < vb_begin) {
+    if (guest_word(kRenderCtxVa) == 0) {
         static std::atomic<int> logged{0};
-        if (logged.fetch_add(1) < 4)
-            std::fprintf(stderr, "[TW05] sub_00094800 skipped: render context [0x%08X] = %08X (vb %08X..%08X)\n",
-                         kRenderCtxVa, ctx, vb_begin, vb_end);
+        if (logged.fetch_add(1) == 0)
+            std::fprintf(stderr, "[TW05] sub_00094800 skipped: render context [0x%08X] is null\n", kRenderCtxVa);
         g_esp += 4;   // pop the return address
         return;
     }
+    t_in_94800 = true;
     sub_00094800_gen();
+    t_in_94800 = false;
+}
+
+// sub_00179E30: the title's memcpy (cdecl dst, src, n; returns dst). Inside
+// sub_00094800, once a scene switch has left the terrain code reading freed
+// objects (the end of the attract demo, the way into a round), the bucket
+// copies take their pointers and sizes from reused memory: dst 0x500 with n
+// 0xFB7203C0, or a NULL base plus offsets (dst 0xC0, src 0xB0). A copy that
+// is not wholly inside guest RAM, or larger than 4 MB, is dropped instead of
+// faulting the host.
+static bool guest_range(uint32_t p, uint32_t n) {
+    const uint64_t lo = p & 0x7FFFFFFFu;
+    return guest_ram(p) && lo + n <= 0x08000000u;
+}extern "C" void sub_00179E30_gen(void);
+extern "C" void sub_00179E30(void) {
+    if (t_in_94800) {
+        const uint32_t dst = guest_word(g_esp + 4), src = guest_word(g_esp + 8), n = guest_word(g_esp + 12);
+        if (n > 0x00400000u || (n && (!guest_range(dst, n) || !guest_range(src, n)))) {
+            static std::atomic<int> logged{0};
+            if (logged.fetch_add(1) < 4)
+                std::fprintf(stderr, "[TW05] sub_00094800 copy dropped: dst %08X src %08X n %08X\n", dst, src, n);
+            g_eax = dst;
+            g_esp += 4;   // pop the return address; the caller pops the arguments
+            return;
+        }
+    }
+    sub_00179E30_gen();
 }
 
 // XAPI XInputGetCapabilities (sub_00265801, stdcall: hDevice [esp+4],

@@ -326,3 +326,13 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     text one glyph quad per SET_BEGIN_END with SET_VERTEX_DATA4F in object
     space; every label was dropped. Inline batches that pass for screen
     space keep the screen-space path.
+  src/kernel/nv2a_pb_exec.c, src/kernel/nv2a_backend.h (MIT): exports
+    nv2a_pb_surface_writable(base, bytes), the executor's own surface refusal
+    (loaded image, thread stacks, non-guest memory) without its message, so a
+    back end that writes render targets back to guest memory itself (the
+    OpenGL readbacks) refuses the same surfaces.
+  src/kernel/xbox_memory_layout.c (MIT): RECOMP_WATCH_FOLLOW=1 keeps a
+    RECOMP_WATCH pointer chain resolving after it arms and moves the trap
+    when the chain names a new object (a scene object rebuilt on the way into
+    a level); the vectored handler is installed once. The move is not atomic
+    with a write in flight on the old page: a bring-up tool, as before.

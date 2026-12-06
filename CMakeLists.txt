@@ -76,6 +76,7 @@ else()
 endif()
 set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0009.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0030.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0049.c
     PROPERTIES COMPILE_OPTIONS "${TW05_GEN_WRAPS_FLAG}"
     OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/gen_wraps.h)

@@ -198,6 +198,12 @@ void nv2a_backend_register_with_present_sync(const Nv2aBackend *backend,
  * Returns 0 if the format is not supported. */
 int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
 
+/* Whether a back end may write `bytes` of surface at guest address `base`
+ * back to guest memory (its readbacks): 0 when the span overlaps the loaded
+ * image or a thread stack, or is not guest memory -- the surfaces the
+ * executor's own software path refuses to write. */
+int nv2a_pb_surface_writable(uint32_t base, uint32_t bytes);
+
 /* Where BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70) values land: the guest VA
  * of the semaphore the title reads GPU progress from (for XDK D3D, the
  * pointer at device+0x30). The executor writes each release there once it

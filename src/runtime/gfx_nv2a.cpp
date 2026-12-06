@@ -522,6 +522,14 @@ struct Target {
     uint64_t rb_check_seq = 0;
     bool rb_check_ok = false;
     uint64_t readback_hash = 0;   // guest bytes as last written back
+    // The largest surface the title bound at this address since the last
+    // readback started: what it drew to, and all a readback may write. The
+    // target itself can be larger (bind_target keeps its largest extent).
+    uint32_t ext_w = 0, ext_h = 0;
+    // An asynchronous readback's extent, and the guest bytes there when it
+    // started: changed by completion time means the title reused the memory.
+    uint32_t rb_w = 0, rb_h = 0;
+    uint64_t rb_pre_hash = 0;
 };
 
 struct TexEntry {
@@ -1364,17 +1372,17 @@ uint64_t hash_guest(uint32_t va, uint32_t bytes);
 
 // Guest-sized pixels (bgra: B,G,R,A bytes, else R,G,B,A; rows tight) into
 // the surface's guest memory, and the bookkeeping of a finished readback.
-void store_guest(Target &t, uint32_t va, const uint8_t *px, bool bgra) {
+void store_guest(Target &t, uint32_t va, const uint8_t *px, bool bgra, uint32_t w, uint32_t h) {
     uint8_t *dst = guest_ptr(va);
-    for (uint32_t y = 0; y < t.height; ++y) {
-        const uint8_t *src = px + static_cast<size_t>(y) * t.width * 4;
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t *src = px + static_cast<size_t>(y) * w * 4;
         uint8_t *row = dst + static_cast<size_t>(y) * t.pitch;
         if (t.bpp == 4 && bgra) {
-            std::memcpy(row, src, static_cast<size_t>(t.width) * 4);
+            std::memcpy(row, src, static_cast<size_t>(w) * 4);
             continue;
         }
         const int r = bgra ? 2 : 0, b = bgra ? 0 : 2;
-        for (uint32_t x = 0; x < t.width; ++x, src += 4) {
+        for (uint32_t x = 0; x < w; ++x, src += 4) {
             if (t.bpp == 4) {
                 row[x * 4 + 0] = src[b]; row[x * 4 + 1] = src[1];
                 row[x * 4 + 2] = src[r]; row[x * 4 + 3] = src[3];
@@ -1389,7 +1397,15 @@ void store_guest(Target &t, uint32_t va, const uint8_t *px, bool bgra) {
     t.readback_hash = hash_guest(va, t.pitch * t.height);
     t.has_readback = true;
     // A texture may sample what was just written back.
-    s.rb_log.push_back({++s.rb_seq, va, va + t.pitch * t.height});
+    s.rb_log.push_back({++s.rb_seq, va, va + t.pitch * h});
+}
+
+// What a readback may write: the extent the title bound since the last one,
+// never more than the target. The extent restarts with each readback.
+void take_rb_extent(Target &t, uint32_t &w, uint32_t &h) {
+    w = t.ext_w ? std::min(t.ext_w, t.width) : t.width;
+    h = t.ext_h ? std::min(t.ext_h, t.height) : t.height;
+    t.ext_w = t.ext_h = 0;
 }
 
 // Bind the guest-sized colour of a target for reading (filtered down from
@@ -1416,9 +1432,20 @@ void complete_readback(uint32_t va, Target &t) {
     gl.glClientWaitSync(t.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
     drop_pending(t);
     gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, t.pbo);
-    const void *px = gl.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, t.pbo_bytes, GL_MAP_READ_BIT);
+    // The guest bytes changed since the readback started: the title wrote
+    // there (reused the memory -- Tiger Woods PGA TOUR 2005 frees and
+    // reallocates its scene pool on the way into a round). On the console the
+    // GPU's pixels landed before those writes; a frame-late copy over them
+    // corrupts what the title put there.
+    const bool reused = hash_guest(va, t.pitch * t.rb_h) != t.rb_pre_hash;
+    const void *px = reused ? nullptr : gl.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, t.pbo_bytes, GL_MAP_READ_BIT);
+    if (reused) {
+        static int told = 0;
+        if (told++ < 4)
+            std::fprintf(stderr, "[GFX] readback of 0x%08X dropped: guest memory rewritten since it started\n", va);
+    }
     if (px) {
-        store_guest(t, va, static_cast<const uint8_t *>(px), t.pending_bgra);
+        store_guest(t, va, static_cast<const uint8_t *>(px), t.pending_bgra, t.rb_w, t.rb_h);
         gl.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     }
     gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
@@ -1435,14 +1462,16 @@ void readback_async(uint32_t va, Target &t) {
     ++s.fc.readbacks;
     drop_pending(t);
     bind_guest_sized(t);
-    const uint32_t bytes = t.width * t.height * 4;
+    take_rb_extent(t, t.rb_w, t.rb_h);
+    t.rb_pre_hash = hash_guest(va, t.pitch * t.rb_h);
+    const uint32_t bytes = t.rb_w * t.rb_h * 4;
     if (!t.pbo) gl.glGenBuffers(1, &t.pbo);
     gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, t.pbo);
     if (t.pbo_bytes != bytes) {
         gl.glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
         t.pbo_bytes = bytes;
     }
-    gl.glReadPixels(0, 0, static_cast<GLsizei>(t.width), static_cast<GLsizei>(t.height),
+    gl.glReadPixels(0, 0, static_cast<GLsizei>(t.rb_w), static_cast<GLsizei>(t.rb_h),
                     s.bgra_read ? GL_BGRA : GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     t.fence = gl.glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -1451,7 +1480,6 @@ void readback_async(uint32_t va, Target &t) {
     // The GPU copy stays the newest; guest memory still holds the last
     // readback, so render-to-texture keeps sampling the GPU copy.
     t.dirty = false;
-    (void)va;
 }
 
 // Bring a target's guest memory up to date now.
@@ -1470,28 +1498,30 @@ void readback(uint32_t va) {
     ++s.st_readbacks;
     ++s.fc.readbacks;
     Target &t = it->second;
-    s.rgba.resize(static_cast<size_t>(t.width) * t.height * 4);
+    uint32_t rw = 0, rh = 0;
+    take_rb_extent(t, rw, rh);
+    s.rgba.resize(static_cast<size_t>(rw) * rh * 4);
     bind_guest_sized(t);   // scaled: filtered down to guest size
     uint8_t *dst = guest_ptr(va);
     if (t.bpp == 4 && s.bgra_read && t.pitch % 4 == 0 && t.pitch >= t.width * 4) {
         // BGRA bytes are A8R8G8B8 in memory: read straight into the surface.
         gl.glPixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(t.pitch / 4));
-        gl.glReadPixels(0, 0, static_cast<GLsizei>(t.width), static_cast<GLsizei>(t.height), GL_BGRA,
+        gl.glReadPixels(0, 0, static_cast<GLsizei>(rw), static_cast<GLsizei>(rh), GL_BGRA,
                         GL_UNSIGNED_BYTE, dst);
         gl.glPixelStorei(GL_PACK_ROW_LENGTH, 0);
         t.dirty = false;
         t.readback_hash = hash_guest(va, t.pitch * t.height);
         t.has_readback = true;
-        s.rb_log.push_back({++s.rb_seq, va, va + t.pitch * t.height});
+        s.rb_log.push_back({++s.rb_seq, va, va + t.pitch * rh});
         const double rb_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_rb).count();
         s.st_readback_ms += rb_ms;
         s.fc.readback_ms += rb_ms;
         return;
     }
-    gl.glReadPixels(0, 0, static_cast<GLsizei>(t.width), static_cast<GLsizei>(t.height), GL_RGBA,
+    gl.glReadPixels(0, 0, static_cast<GLsizei>(rw), static_cast<GLsizei>(rh), GL_RGBA,
                     GL_UNSIGNED_BYTE, s.rgba.data());
     t.dirty = false;
-    store_guest(t, va, s.rgba.data(), false);
+    store_guest(t, va, s.rgba.data(), false, rw, rh);
     const double rb_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_rb).count();
     s.st_readback_ms += rb_ms;
     s.fc.readback_ms += rb_ms;
@@ -1507,6 +1537,26 @@ void bind_fbo(uint32_t va) {
 // Bind (creating if needed) the framebuffer for the title's colour surface.
 Target *bind_target(const Nv2aSurface *surf, uint32_t zeta_va) {
     if (!init_gl() || !surf->color_va || !surf->width || !surf->height) return nullptr;
+    // Only a surface inside guest RAM (or its contiguous mirror at
+    // 0x80000000): a colour offset left over from a torn-down scene
+    // (0xE96C0001, end of the attract demo) otherwise had its readback
+    // written through a wild host pointer.
+    {
+        const uint64_t lo = surf->color_va & 0x7FFFFFFFu;
+        const uint64_t span = static_cast<uint64_t>(std::max(surf->pitch, surf->width * surf->bytes_per_pixel)) *
+                              surf->height;
+        // Nor one over the title's image or a thread stack: its readback
+        // would write pixels over code, globals or a TIB (the executor's
+        // software path refuses the same surfaces).
+        if (lo + span > 0x08000000u ||
+            !nv2a_pb_surface_writable(surf->color_va, static_cast<uint32_t>(span))) {
+            static int told = 0;
+            if (told++ < 4)
+                std::fprintf(stderr, "[GFX] surface 0x%08X (%ux%u pitch %u) is outside guest RAM or over the image/stacks: not drawn\n",
+                             surf->color_va, surf->width, surf->height, surf->pitch);
+            return nullptr;
+        }
+    }
     // TW05_GFX_EAGER_READBACK=1: write a target back as soon as the title
     // leaves it (the old behaviour) instead of at present.
     static const bool eager = std::getenv("TW05_GFX_EAGER_READBACK") != nullptr;
@@ -1574,6 +1624,8 @@ Target *bind_target(const Nv2aSurface *surf, uint32_t zeta_va) {
         t.attached_depth = t.depth;
         upload_guest(t, surf->color_va);   // keep what the CPU already put there
     }
+    t.ext_w = std::min(t.width, std::max(t.ext_w, surf->width));
+    t.ext_h = std::min(t.height, std::max(t.ext_h, surf->height));
     gl.glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
     // A second colour target drawn with the frame's zeta surface (MLB 2K5's
     // player lighting buffer) depth-tests against that frame's depth, not a

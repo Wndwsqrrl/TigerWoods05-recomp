@@ -2301,8 +2301,31 @@ static DWORD WINAPI watch_resolver(LPVOID unused)
     (void)unused;
     for (tries = 0; tries < 15000u && !g_watch_page; tries++) {
         uint32_t va;
-        if (watch_resolve(&va) && watch_arm(va))
-            return 0;
+        if (watch_resolve(&va) && watch_arm(va)) {
+            /* RECOMP_WATCH_FOLLOW=1: the object the chain names can be
+             * replaced (a scene rebuilt on the way into a level); keep
+             * resolving and move the trap to the new one. */
+            const char *f = getenv("RECOMP_WATCH_FOLLOW");
+            if (!(f && *f == '1'))
+                return 0;
+            for (;;) {
+                uint32_t nva;
+                Sleep(50);
+                if (!watch_resolve(&nva) || nva == g_watch_va)
+                    continue;
+#if defined(_WIN32)
+                {
+                    DWORD old;
+                    void *page = g_watch_page;
+                    g_watch_page = NULL;
+                    if (page)
+                        VirtualProtect(page, 4096, PAGE_READWRITE, &old);
+                }
+#endif
+                fprintf(stderr, "  WATCH: chain moved 0x%08X -> 0x%08X\n", g_watch_va, nva);
+                watch_arm(nva);
+            }
+        }
         Sleep(20);
     }
     if (!g_watch_page)
@@ -2362,7 +2385,8 @@ static int watch_arm(uint32_t va)
     }
     return 1;
 #endif
-    g_watch_veh = AddVectoredExceptionHandler(1, watch_veh);
+    if (!g_watch_veh)   /* one handler, however often the trap moves */
+        g_watch_veh = AddVectoredExceptionHandler(1, watch_veh);
     if (!g_watch_veh
             || !VirtualProtect(g_watch_page, 4096, PAGE_READONLY, &old)) {
         if (g_watch_veh) {

@@ -1,6 +1,7 @@
 # Disc images & extracted copyrighted assets
 *.iso
 *.xiso
+*.7z
 *.xbe
 game_data/
 saves/
