@@ -382,3 +382,13 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     on FNO; without it the extended count fell back 64K frames at each wrap
     and an endpoint paused with sKip until "the next frame" stayed paused
     until the count climbed back.
+  src/kernel/nv2a_flip_hold.c, nv2a_flip_hold.h (MIT): a hold may last its
+    100 ms plus 17 ms for each vblank it owes past the count at the stall
+    (at most 120). A walk with several stalls releases all but the last
+    unwaited, a vblank apart, so the last can owe many (a loading screen
+    queues ten or more flips a walk); cut off at 100 ms the lead was never
+    paid, grew with each such walk, and afterwards every flip ran out the
+    timeout (10 flips/s on the main menu for minutes). The hold also counts
+    stalls that were already on time and stalls without a running clock.
+  src/kernel/nv2a_pb_exec.c (MIT): the [GPU] flip hold line prints on_time
+    and unclocked.

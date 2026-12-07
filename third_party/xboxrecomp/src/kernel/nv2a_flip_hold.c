@@ -58,6 +58,8 @@ int xbox_FlipHoldStall(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
     h->iv[interval < 3 ? interval : 3]++;
 
     if (!interval || !h->have_last || !clock_ok) {
+        if (!clock_ok)
+            h->unclocked++;
         h->have_last = 1;
         h->last_flip = count;
         return 0;
@@ -69,6 +71,7 @@ int xbox_FlipHoldStall(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
         h->target = count + 1u;
     if ((int32_t)(count - h->target) >= 0) {
         h->last_flip = count;
+        h->on_time++;
         return 0;
     }
     h->held = 1;
@@ -76,6 +79,16 @@ int xbox_FlipHoldStall(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
     h->held_since_ns = now_ns;
     h->holds++;
     return 1;
+}
+
+static uint64_t flip_hold_allowed_ns(const XboxFlipHold *h)
+{
+    int32_t owed = (int32_t)(h->target - h->stall_count);
+    if (owed < 0)
+        owed = 0;
+    if (owed > XBOX_FLIP_HOLD_MAX_OWED)
+        owed = XBOX_FLIP_HOLD_MAX_OWED;
+    return XBOX_FLIP_HOLD_MAX_NS + (uint64_t)owed * XBOX_FLIP_HOLD_VBLANK_NS;
 }
 
 int xbox_FlipHoldPoll(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
@@ -92,7 +105,14 @@ int xbox_FlipHoldPoll(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
         release(h, now_ns, 1);
         return 0;
     }
-    if (now_ns - h->held_since_ns >= XBOX_FLIP_HOLD_MAX_NS) {
+    /* The time allowed grows with the vblanks the hold owes. A walk that
+     * reaches several stalls before this poll releases all but the last
+     * unwaited, each a vblank after the one before, so the last can owe
+     * many: a loading screen queues ten or more flips a walk. Cut off at
+     * the fixed 100 ms (six vblanks), that lead was never paid; it grew by
+     * every such walk, and once the loading ended every flip ran out the
+     * timeout until it drained -- 10 flips/s on the main menu for minutes. */
+    if (now_ns - h->held_since_ns >= flip_hold_allowed_ns(h)) {
         /* Vblanks came and the target still did not: the rule is wrong
          * somewhere, and the gate runs expect none of these. Without a
          * vblank at all it is the clock that stopped (a host stall). */

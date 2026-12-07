@@ -38,8 +38,12 @@
 extern "C" {
 #endif
 
-/* No hold lasts longer than this, whatever the count says. */
+/* No hold lasts longer than this plus a vblank (with margin) for each one
+ * it owes past the count at the stall, at most XBOX_FLIP_HOLD_MAX_OWED,
+ * whatever the count says. */
 #define XBOX_FLIP_HOLD_MAX_NS    100000000ull
+#define XBOX_FLIP_HOLD_VBLANK_NS  17000000ull
+#define XBOX_FLIP_HOLD_MAX_OWED   120
 /* A vblank count that has not moved for this long is not a clock. */
 #define XBOX_FLIP_CLOCK_STALE_NS 100000000ull
 
@@ -59,6 +63,8 @@ typedef struct {
     uint64_t held_since_ns;
     /* Statistics, for the [GPU] report; the caller resets them. */
     uint32_t holds, timeouts, clock_stops, nonop, iv[4];
+    uint32_t on_time;     /* stalls already at or past their target */
+    uint32_t unclocked;   /* stalls with no running clock (or in a CALL) */
     uint64_t held_ns;
 } XboxFlipHold;
 

@@ -4703,11 +4703,13 @@ static void flip_hold_report(void)
     if (nv2a_pb_exec_flip_pacing() == 0)
         return;
     fprintf(stderr, "[GPU] flip hold: holds %u held_ms %.1f hold_timeouts %u"
-            " clock_stops %u iv0 %u iv1 %u iv2 %u iv3 %u nonop %u"
-            " counters_owned %u\n", h->holds, h->held_ns / 1e6, h->timeouts,
-            h->clock_stops, h->iv[0], h->iv[1], h->iv[2], h->iv[3], h->nonop,
+            " clock_stops %u on_time %u unclocked %u iv0 %u iv1 %u iv2 %u"
+            " iv3 %u nonop %u counters_owned %u\n", h->holds, h->held_ns / 1e6,
+            h->timeouts, h->clock_stops, h->on_time, h->unclocked, h->iv[0],
+            h->iv[1], h->iv[2], h->iv[3], h->nonop,
             xbox_Nv2aFrameCountersOwned());
     h->holds = h->timeouts = h->clock_stops = h->nonop = 0;
+    h->on_time = h->unclocked = 0;
     h->iv[0] = h->iv[1] = h->iv[2] = h->iv[3] = 0;
     h->held_ns = 0;
 }

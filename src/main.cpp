@@ -102,6 +102,17 @@ void apply_title_defaults() {
     // went silent during the intro movie on nearly every boot.
     set_default_env("RECOMP_DISPATCH_GATE", "1");
     set_default_env("RECOMP_VBLANK", "paced");
+    // Frame pacing is the console's: each Swap asks for interval ONE, and
+    // the flip hold completes it no sooner than the vblank after the last
+    // (60 Hz), so menus no longer run at 110-200 flips/s. The host window's
+    // swap does not wait for the display on top of that: blocked in a vsynced
+    // SwapWindow, the window thread held up every submitting GL call on the
+    // executor (each readback start waited up to a refresh), and a frame with
+    // two or three render-target readbacks cost two or three refreshes -- the
+    // main menu ran at 30 flips/s and play at 20-25. The desktop compositor
+    // still shows whole frames. RECOMP_VSYNC=1 restores the waiting swap.
+    set_default_env("RECOMP_FLIP_PACING", "1");
+    set_default_env("RECOMP_VSYNC", "0");
     // Reads on handles opened for asynchronous I/O return STATUS_PENDING and
     // complete through the event, as on the console. Completed synchronously,
     // the title's stream threads raced: Load10.xbx streamed out of order and
