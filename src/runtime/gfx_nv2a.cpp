@@ -198,7 +198,7 @@ layout(std140) uniform State {
     vec4 u_rc_fc1;
     vec4 u_fog_color;
     ivec4 u_fi;         // textured, alpha func, combiner stages, fog mode
-    vec4 u_ff;          // alpha ref, 1 / depth range, near plane z
+    vec4 u_ff;          // alpha ref, 1 / depth range, near plane z, 16:9 x scale
     vec4 u_surf;        // surface size px, texture size texels
     vec4 u_xf;          // stage 0 texel scale, anti-aliasing scale
     vec4 u_fogp;        // fog parameters 0, 1
@@ -211,6 +211,7 @@ layout(std140) uniform State {
 #define u_alpha_ref u_ff.x
 #define u_zscale u_ff.y
 #define u_near_z u_ff.z
+#define u_ws_x u_ff.w
 #define u_surface u_surf.xy
 #define u_texsize u_surf.zw
 )";
@@ -249,6 +250,7 @@ void main() {
     vec2 ndc = a_pos.xy / u_surface * 2.0 - 1.0;   // guest row y -> GL row y
     float z = clamp(a_pos.z * u_zscale, 0.0, 1.0) * 2.0 - 1.0;
     gl_Position = vec4(ndc * w, z * w, w);
+    if (w != 1.0) gl_Position.x *= u_ws_x;   // perspective only (see ws_scale_for)
     v_color = unpack_argb(a_diffuse);
     v_specular = unpack_argb(a_specular);
     v_uv = vec3(a_uv / u_texsize, 1.0);
@@ -530,7 +532,28 @@ struct Target {
     // started: changed by completion time means the title reused the memory.
     uint32_t rb_w = 0, rb_h = 0;
     uint64_t rb_pre_hash = 0;
+    // The clips this frame's draws used (not its clears, which cover the
+    // whole buffer), with how many draws each: the one most draws used is
+    // the picture the title meant to show. TW05 also draws a 255x255 pass at
+    // the corner and one full-screen pass past its safe area into the frame.
+    // Read and reset at each present (present_crop).
+    struct DrawClip { uint32_t x0, y0, x1, y1, draws; };
+    DrawClip clips[4] = {};
 };
+
+// A draw into t through surf: count it under its clip.
+void note_draw_clip(Target &t, const Nv2aSurface *surf) {
+    Target::DrawClip *free_slot = nullptr;
+    for (auto &c : t.clips) {
+        if (c.draws && c.x0 == surf->clip_x && c.y0 == surf->clip_y && c.x1 == surf->width &&
+            c.y1 == surf->height) {
+            ++c.draws;
+            return;
+        }
+        if (!c.draws && !free_slot) free_slot = &c;
+    }
+    if (free_slot) *free_slot = {surf->clip_x, surf->clip_y, surf->width, surf->height, 1};
+}
 
 struct TexEntry {
     GLuint tex = 0;
@@ -577,6 +600,12 @@ struct State {
     // Vertex programs run on the GPU (TW05_GFX_VSH=cpu: by the executor).
     bool vsh_gpu = true, clip_dist = false;
     bool es_clip = false;   // ES with GL_EXT_clip_cull_distance: the near-plane clip distance
+    // RECOMP_WIDESCREEN: the window is 16:9, each frame is cropped to what the
+    // title drew (present_crop), and perspective draws are narrowed by
+    // ws_x = crop aspect / window aspect (0.75 for a whole 640x480 frame;
+    // 1 with 16:9 off). See ws_scale_for.
+    bool widescreen = false;
+    float ws_x = 1.0f;
     GLuint pvao = 0, pvbo = 0, pibo = 0;
     StreamRing vring, iring, uring;   // vertices, indices, uniform blocks
     uint32_t ubo_lap = 0, const_lap = 0;   // uring lap the bound State / Consts blocks were written in
@@ -1683,11 +1712,23 @@ void apply_scissor(uint32_t on, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t 
     gl.glScissor(gx0, gy0, std::max(gx1 - gx0, 0), std::max(gy1 - gy0, 0));
 }
 
-void apply_state(const Nv2aRenderState *rs) {
+void apply_state(const Nv2aRenderState *rs, const Nv2aSurface *surf) {
     apply_masks(rs);
-    // The window clip: the baserunner inset's geometry spans the screen.
-    apply_scissor(rs->scissor_enable, rs->scissor_x0, rs->scissor_y0, rs->scissor_x1,
-                  rs->scissor_y1);
+    // The surface clip, narrowed by the window clip (the baserunner inset's
+    // geometry spans the screen). Nothing is drawn outside the surface clip:
+    // the target can be larger (a Clear over the whole buffer grows it), and
+    // TW05's last full-screen pass reaches past its 576x448 clip at +32,+16,
+    // which drew white into the margins.
+    uint32_t x0 = surf->clip_x, y0 = surf->clip_y, x1 = surf->width, y1 = surf->height;
+    if (rs->scissor_enable) {
+        x0 = std::max(x0, rs->scissor_x0);
+        y0 = std::max(y0, rs->scissor_y0);
+        x1 = std::min(x1, rs->scissor_x1);
+        y1 = std::min(y1, rs->scissor_y1);
+    }
+    if (x1 < x0) x1 = x0;
+    if (y1 < y0) y1 = y0;
+    apply_scissor(1, x0, y0, x1, y1);
     if (rs->blend_enable) {
         gl.glEnable(GL_BLEND);
         gl.glBlendFunc(rs->blend_src, rs->blend_dst);
@@ -2180,6 +2221,24 @@ void apply_combiner(const Nv2aBatch *b, bool textured) {
     s.rc_valid = true;
 }
 
+// 16:9 without the title's help. TW05 never reads the console's widescreen
+// flag and always projects for 4:3, so the window would stretch everything
+// 4/3 wide. A perspective vertex (clip w != 1; screen-space and 2D draws
+// arrive with w = 1) has its clip x scaled by ws_x (3/4 for a whole 4:3
+// frame, less for TW05's cropped 576x448 one; see present_crop) about the
+// surface centre: the frame comes out anamorphic, as a 16:9 console title
+// draws it, and the window's stretch gives the 3D scene true proportions
+// with a wider view.
+// Only on 4:3 colour surfaces (the frame and its downsampled copies), not on
+// square shadow or reflection maps another pass projects back into the scene.
+// ponytail: 2D (HUD, menus, movies) stays stretched; the title culls to its
+// own 4:3 frustum, so an object just past the old edge can pop in late.
+float ws_scale_for(const Nv2aSurface *surf) {
+    if (!s.widescreen || !surf->height) return 1.0f;
+    const float aspect = static_cast<float>(surf->width) / static_cast<float>(surf->height);
+    return aspect > 1.25f && aspect < 1.42f ? s.ws_x : 1.0f;
+}
+
 void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     if (!b->count) return;
     const auto t_draw = std::chrono::steady_clock::now();
@@ -2190,9 +2249,11 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     if (!t) return;
     gl.glUseProgram(s.program);
     gl.glBindVertexArray(s.vao);
-    apply_state(b->state);
+    apply_state(b->state, surf);
     s.ubo.surf[0] = static_cast<float>(t->width);
     s.ubo.surf[1] = static_cast<float>(t->height);
+    s.ubo.ff[3] = ws_scale_for(surf);
+    note_draw_clip(*t, surf);
     // Stages 1-3 (2D only here): each vertex carries texel coordinates, so
     // the scale is 1 / texture size. As in be_draw_program, each is bound on
     // unit 0 (bind_texture sets the texture size), moved to its own unit,
@@ -2338,7 +2399,7 @@ void be_flip() {
 // Before the presenter snapshots guest memory: write the surface back.
 // Readbacks are deferred to here (or to a texture that reads a target's
 // memory), so every target drawn this frame is written back now.
-void host_present(const Target &t);
+void host_present(Target &t);
 
 // The surface the flip shows. Not simply the last one bound: a title that
 // renders to a texture may start its next frame's off-screen pass before it
@@ -2728,9 +2789,10 @@ void host_capture(const Target &t) {
 // antialiasing) is an error and the window stays black.
 constexpr const char *kPresentVs = R"(
 out vec2 v_pt;
+uniform vec4 u_src;   // the part shown (present_crop): x0 y0 x1 y1, 0..1
 void main() {
     vec2 p = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
-    v_pt = vec2(p.x, 1.0 - p.y);   // guest row 0 (texture row 0) at the top
+    v_pt = mix(u_src.xy, u_src.zw, vec2(p.x, 1.0 - p.y));   // guest row 0 (texture row 0) at the top
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }
 )";
@@ -2854,11 +2916,40 @@ GLuint present_program() {
     return s.present_prog;
 }
 
+// The part of the flipped target the window shows. Whole, except in 16:9:
+// there the frame is cropped to the clip most of this frame's draws used.
+// TW05 draws its game screens inside a 576x448 TV-safe area at +32,+16 of a
+// 640x480 buffer and leaves the rest black, which a TV's overscan hid; in a
+// window those were black bars on every side. Only a margin is cropped (the
+// clip covers at least 3/4 of the buffer each way), so a frame that drew
+// one small inset is shown whole. The next frame's perspective scale
+// follows the crop's aspect (ws_x), so the 3D keeps its proportions.
+struct Crop { uint32_t x0, y0, x1, y1; };
+Crop present_crop(Target &t) {
+    Crop c{0, 0, t.width, t.height};
+    const Target::DrawClip *top = nullptr;
+    for (const auto &k : t.clips)
+        if (k.draws && (!top || k.draws > top->draws)) top = &k;
+    if (s.widescreen && top) {
+        const uint32_t x1 = std::min(top->x1, t.width), y1 = std::min(top->y1, t.height);
+        if (x1 > top->x0 && y1 > top->y0 && (x1 - top->x0) * 4 >= t.width * 3 &&
+            (y1 - top->y0) * 4 >= t.height * 3)
+            c = {top->x0, top->y0, x1, y1};
+    }
+    for (auto &k : t.clips) k = {};
+    if (s.widescreen)
+        s.ws_x = static_cast<float>(c.x1 - c.x0) / static_cast<float>(c.y1 - c.y0) *
+                 static_cast<float>(s.out_h) / static_cast<float>(s.out_w);
+    return c;
+}
+
 // The flipped target, letterboxed into the window at the frame's aspect,
 // then a swap. Draw state is set again by the next draw (apply_state).
-void host_present(const Target &t) {
+void host_present(Target &t) {
     if (s.dump_path && s.dump_every && ++s.dump_n % s.dump_every == 0) host_dump(t);
     host_capture(t);
+    const Crop crop = present_crop(t);
+    const uint32_t cw = scaled(crop.x1) - scaled(crop.x0), ch = scaled(crop.y1) - scaled(crop.y0);
     // A buffer the window thread is neither showing next nor drawing from.
     int bi = 0;
     {
@@ -2875,11 +2966,11 @@ void host_present(const Target &t) {
         gl.glDeleteSync(pb.ready);   // published but never shown
         pb.ready = nullptr;
     }
-    if (pb.w != t.sw || pb.h != t.sh) {
+    if (pb.w != cw || pb.h != ch) {
         if (!pb.tex) gl.glGenTextures(1, &pb.tex);
         gl.glBindTexture(GL_TEXTURE_2D, pb.tex);
-        gl.glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), static_cast<GLsizei>(t.sw),
-                        static_cast<GLsizei>(t.sh), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        gl.glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), static_cast<GLsizei>(cw),
+                        static_cast<GLsizei>(ch), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(GL_LINEAR));
         gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_LINEAR));
         gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(GL_CLAMP_TO_EDGE));
@@ -2887,14 +2978,14 @@ void host_present(const Target &t) {
         if (!pb.fbo) gl.glGenFramebuffers(1, &pb.fbo);
         gl.glBindFramebuffer(GL_FRAMEBUFFER, pb.fbo);
         gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pb.tex, 0);
-        pb.w = t.sw;
-        pb.h = t.sh;
+        pb.w = cw;
+        pb.h = ch;
     }
     const bool scissor = gl.glIsEnabled(GL_SCISSOR_TEST) != 0;
     if (scissor) gl.glDisable(GL_SCISSOR_TEST);
     gl.glColorMask(1, 1, 1, 1);
     gl.glBindFramebuffer(GL_FRAMEBUFFER, pb.fbo);
-    gl.glViewport(0, 0, static_cast<GLsizei>(t.sw), static_cast<GLsizei>(t.sh));
+    gl.glViewport(0, 0, static_cast<GLsizei>(cw), static_cast<GLsizei>(ch));
     if (const GLuint prog = present_program()) {
         gl.glDisable(GL_BLEND);
         gl.glDisable(GL_DEPTH_TEST);
@@ -2908,6 +2999,11 @@ void host_present(const Target &t) {
         gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_LINEAR));
         const GLint alpha = gl.glGetUniformLocation(prog, "u_alpha");
         gl.glUniform1f(alpha, 0.0f);
+        // The crop, as texture coordinates of the target (and of the
+        // overlay below, which is in the same pixels).
+        const float tw = static_cast<float>(t.width), th = static_cast<float>(t.height);
+        const float src[4] = {crop.x0 / tw, crop.y0 / th, crop.x1 / tw, crop.y1 / th};
+        gl.glUniform4fv(gl.glGetUniformLocation(prog, "u_src"), 1, src);
         gl.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         // The video overlay (movies), in the flipped surface's pixels.
         s.ov_px.resize(static_cast<size_t>(t.width) * t.height);
@@ -3169,7 +3265,8 @@ void main() {
         else
             g += "    if (w != 1.0 && p.z < u_near_z) gl_Position.z = -2.0 * abs(w);\n";
     }
-    g += R"(    v_color = clamp(O3, 0.0, 1.0);
+    g += R"(    if (w != 1.0) gl_Position.x *= u_ws_x;   // perspective only (see ws_scale_for)
+    v_color = clamp(O3, 0.0, 1.0);
     v_specular = clamp(O4, 0.0, 1.0);
     v_uv = vec3(O9.xy * u_xf.xy / u_texsize, O9.w);
     v_uv1 = u_tcm[0].z >= 2.0 ? O10 : vec4(O10.xy * u_tcm[0].xy, 0.0, O10.w);
@@ -3281,9 +3378,11 @@ int be_draw_program(const Nv2aSurface *surf, const Nv2aBatch *b) {
     ++s.st_vsh_draws;
     s.st_tris += pb->index_count / 3;
     gl.glBindVertexArray(s.pvao);
-    apply_state(b->state);
+    apply_state(b->state, surf);
     s.ubo.surf[0] = static_cast<float>(t->width);
     s.ubo.surf[1] = static_cast<float>(t->height);
+    s.ubo.ff[3] = ws_scale_for(surf);
+    note_draw_clip(*t, surf);
     // Stages 1-3 first: bind_texture works on unit 0 and the stage 0 texture
     // size, so each is bound there, moved to its own unit, and stage 0 last.
     char stages[160] = "";
@@ -3421,6 +3520,10 @@ extern "C" void tw_gfx_init(void) {
         const char *ws = std::getenv("RECOMP_WIDESCREEN");
         s.out_h = static_cast<uint32_t>(480.0f * scale + 0.5f);
         s.out_w = (ws && *ws && *ws != '0') ? (s.out_h * 16u + 8u) / 9u : (s.out_h * 4u + 1u) / 3u;
+        if (ws && *ws && *ws != '0') {
+            s.widescreen = true;
+            s.ws_x = (4.0f / 3.0f) * static_cast<float>(s.out_h) / static_cast<float>(s.out_w);
+        }
         // RECOMP_HOST_PRESENT=1 (main.cpp's default for a windowed run): this
         // back end owns the window. Not with the toolkit's window asked for.
         const char *hp = std::getenv("RECOMP_HOST_PRESENT");

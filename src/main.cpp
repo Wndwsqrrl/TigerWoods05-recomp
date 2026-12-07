@@ -142,9 +142,13 @@ void apply_title_defaults() {
     // The GPU back end culls the way the title asks, so every second strip
     // triangle is emitted swapped (strips alternate winding).
     set_default_env("RECOMP_STRIP_ALT_WINDING", "1");
-    // Phase 1: native 640x480, 4:3, until Phase 1 is verified.
+    // Native 640x480 internally. 16:9: the window is 16:9, each frame is
+    // cropped to the title's 576x448 safe area, and the GPU back end narrows
+    // the title's 4:3 perspective to fill it (gfx_nv2a.cpp, present_crop and
+    // ws_scale_for). 2D (HUD, menus) is still stretched. RECOMP_WIDESCREEN=0:
+    // the original 4:3 picture.
     set_default_env("RECOMP_RES_SCALE", "native");
-    set_default_env("RECOMP_WIDESCREEN", "0");
+    set_default_env("RECOMP_WIDESCREEN", "1");
     // Interactive unless RECOMP_HEADLESS. The OpenGL back end (gfx_nv2a.cpp)
     // owns an SDL3 window and presents each flipped surface into it.
     // TW05_GFX=soft or an explicit RECOMP_FB_WINDOW: the toolkit's window

@@ -392,3 +392,12 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     stalls that were already on time and stalls without a running clock.
   src/kernel/nv2a_pb_exec.c (MIT): the [GPU] flip hold line prints on_time
     and unclocked.
+  src/kernel/nv2a_pb_exec.c (MIT): the window clip (scissor) and the clear
+    rectangle are clamped to the surface clip's far edge (clip_x + clip_w,
+    clip_y + clip_h), not to its size. Tiger Woods PGA TOUR 2005 clips its
+    640x480 frame to 576x448 at +32,+16: every scissored draw and its
+    alpha-only clear were cut at x 576 / y 448, and its last full-screen
+    pass blended white into the strips left over.
+  src/kernel/nv2a_backend.h, nv2a_pb_exec.c (MIT): Nv2aSurface carries the
+    surface clip's origin (clip_x, clip_y), so a back end can clip to the
+    whole surface clip and tell the title's safe area from the buffer.

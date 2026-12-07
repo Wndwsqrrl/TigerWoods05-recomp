@@ -43,6 +43,9 @@ typedef struct {
     uint32_t pitch;             /* bytes per row */
     uint32_t bytes_per_pixel;   /* 2 or 4 */
     uint32_t aa_sx, aa_sy;      /* 1 or 2 each */
+    /* Where the clip starts, real pixels (width/height above are its far
+     * edges): a title that draws inside a TV-safe area leaves the rest. */
+    uint32_t clip_x, clip_y;
 } Nv2aSurface;
 
 /* A texture as the title programmed it. uv in Nv2aVertex are in texels. */

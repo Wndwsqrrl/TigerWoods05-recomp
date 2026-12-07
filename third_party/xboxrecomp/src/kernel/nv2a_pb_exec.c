@@ -833,6 +833,8 @@ static void current_surface(Nv2aSurface *out)
     out->bytes_per_pixel = surface_bpp();
     out->aa_sx           = s_gpu.aa_sx > 1.5f ? 2 : 1;
     out->aa_sy           = s_gpu.aa_sy > 1.5f ? 2 : 1;
+    out->clip_x          = s_gpu.clip_x;
+    out->clip_y          = s_gpu.clip_y;
 }
 
 /* The window clip as one scissor rectangle (nv2a_backend.h). Inclusive
@@ -864,10 +866,15 @@ static void window_clip_rect(Nv2aRenderState *r)
     }
     if (x0 >= x1 || y0 >= y1) return;
     x0 *= sx; x1 *= sx; y0 *= sy; y1 *= sy;
-    if (x1 > s_gpu.clip_w) x1 = s_gpu.clip_w;
-    if (y1 > s_gpu.clip_h) y1 = s_gpu.clip_h;
+    /* The window clip is in surface coordinates, like the surface clip it is
+     * clamped to: that one ends at clip_x + clip_w, not clip_w. Clamped to
+     * the size alone, Tiger Woods PGA TOUR 2005's 576x448 clip at +32,+16
+     * cut every scissored draw at x 576 / y 448. */
+    if (x1 > s_gpu.clip_x + s_gpu.clip_w) x1 = s_gpu.clip_x + s_gpu.clip_w;
+    if (y1 > s_gpu.clip_y + s_gpu.clip_h) y1 = s_gpu.clip_y + s_gpu.clip_h;
     if (x0 >= x1 || y0 >= y1) return;
-    if (x0 == 0 && y0 == 0 && x1 == s_gpu.clip_w && y1 == s_gpu.clip_h) return;
+    if (x0 == 0 && y0 == 0 && x1 == s_gpu.clip_x + s_gpu.clip_w &&
+        y1 == s_gpu.clip_y + s_gpu.clip_h) return;
     r->scissor_enable = 1;
     r->scissor_x0 = x0; r->scissor_y0 = y0; r->scissor_x1 = x1; r->scissor_y1 = y1;
 }
@@ -911,10 +918,13 @@ static void current_render_state(Nv2aRenderState *r)
         uint32_t x1 = (((s_gpu.clear_rect_h >> 16) & 0xFFF) + 1) * sx;
         uint32_t y0 = (s_gpu.clear_rect_v & 0xFFF) * sy;
         uint32_t y1 = (((s_gpu.clear_rect_v >> 16) & 0xFFF) + 1) * sy;
-        if (x1 > s_gpu.clip_w) x1 = s_gpu.clip_w;
-        if (y1 > s_gpu.clip_h) y1 = s_gpu.clip_h;
-        if (x0 < x1 && y0 < y1 &&
-            (x0 > 0 || y0 > 0 || x1 < s_gpu.clip_w || y1 < s_gpu.clip_h)) {
+        /* Surface coordinates, clamped to the clip's far edge (as the window
+         * clip above): TW05's alpha clear over its 576x448 clip at +32,+16
+         * was cut at 576/448, and the last pass blended white into the rest. */
+        uint32_t xe = s_gpu.clip_x + s_gpu.clip_w, ye = s_gpu.clip_y + s_gpu.clip_h;
+        if (x1 > xe) x1 = xe;
+        if (y1 > ye) y1 = ye;
+        if (x0 < x1 && y0 < y1 && (x0 > 0 || y0 > 0 || x1 < xe || y1 < ye)) {
             r->clear_rect_enable = 1;
             r->clear_x0 = x0; r->clear_y0 = y0; r->clear_x1 = x1; r->clear_y1 = y1;
         }
