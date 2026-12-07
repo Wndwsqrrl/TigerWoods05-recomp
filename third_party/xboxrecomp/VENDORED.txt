@@ -364,3 +364,14 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     many HCCA slots it hangs off; control and bulk lists unchanged. With the
     existing hold-off while WDH is pending, completions never outrun the
     driver's HccaDoneHead drain.
+  src/usb/ohci.c (MIT): descriptor addresses (HCCA, EDs, TDs) below the
+    contiguous high-water mark always resolve to the contiguous window, even
+    inside the image's address range; the image exception now applies to
+    transfer buffers only. Tiger Woods PGA TOUR 2005 gets an endpoint
+    descriptor at physical 0x003D3880, inside its image: read from .bss, a
+    garbage endpoint "completed" a freed (0xCC-filled) descriptor and the
+    done-queue DPC faulted at boot, about one boot in four. A pass also
+    re-checks each completed TD's status and link before publishing and
+    leaves off any the driver changed meanwhile.
+  src/kernel/xbox_memory_layout.c (MIT): RECOMP_WATCH_VALUE=<hex> reports only
+    RECOMP_WATCH writes that store that value.

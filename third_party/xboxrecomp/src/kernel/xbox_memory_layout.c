@@ -2001,6 +2001,23 @@ static void watch_report(void)
 
     if (now == g_watch_last)
         return;
+    /* RECOMP_WATCH_VALUE=<hex>: report only writes that store that value
+     * (a cursor that changes on every use, watched for the write that
+     * zeroes it). */
+    {
+        static int have = -1;
+        static uint32_t want;
+        if (have < 0) {
+            const char *v = getenv("RECOMP_WATCH_VALUE");
+            have = v && *v;
+            if (have)
+                want = (uint32_t)strtoul(v, NULL, 16);
+        }
+        if (have && now != want) {
+            g_watch_last = now;
+            return;
+        }
+    }
     fprintf(stderr, "[WATCH] [%08X] %08X -> %08X  (esp=%08X)\n",
             g_watch_va, g_watch_last, now, esp);
     g_watch_last = now;

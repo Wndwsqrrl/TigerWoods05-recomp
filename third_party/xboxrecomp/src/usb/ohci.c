@@ -178,6 +178,10 @@ typedef struct {
     ULONGLONG periodic_due_ms;          /* next interrupt-IN poll (host ms) */
     uint32_t periodic_eds[32];          /* EDs already served this poll    */
     int      periodic_neds;
+    /* This pass's completions, oldest first, with the status dword each was
+     * given and the NextTD it links to (ohci_publish_done). */
+    struct { uint32_t td, info, next; } done[192];
+    int      ndone;
     /* Bumped every time the driver writes HcInterruptStatus. The interrupt
      * thread watches it to tell a source nobody is servicing from one that
      * is simply busy -- see the delivery loop. */
@@ -561,16 +565,34 @@ static uint32_t bus_resolve(uint32_t addr)
     return addr;
 }
 
+/* Descriptors -- the HCCA, EDs and TDs, everything rd32/wr32/cas32 touch --
+ * always come from MmAllocateContiguousMemory, so below the high-water mark
+ * their physical addresses are the window, inside the image's address range
+ * or not. The image exception above is for transfer buffers only (guest_ptr).
+ * Tiger Woods PGA TOUR 2005 allocates enough contiguous memory early that an
+ * endpoint descriptor lands at physical 0x003D3880, inside its own image:
+ * resolved to the image, the walker read .bss as an endpoint (head 0x600,
+ * tail 0x60000), "completed" a freed descriptor there and published it, and
+ * the done-queue DPC faulted on its 0xCCCCCCCC request pointer at boot --
+ * about one boot in four. The driver itself translates every descriptor
+ * address as physical + 0x80000000. */
+static uint32_t desc_resolve(uint32_t addr)
+{
+    if (addr && addr < xbox_ContiguousAllocatedBytes())
+        return OHCI_CONTIG_BASE + addr;
+    return addr;
+}
+
 static uint32_t rd32(uint32_t va)
 {
-    va = bus_resolve(va);
+    va = desc_resolve(va);
     if (!guest_ok(va, 4))
         return 0;
     return *(uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + va);
 }
 static void wr32(uint32_t va, uint32_t v)
 {
-    va = bus_resolve(va);
+    va = desc_resolve(va);
     if (!guest_ok(va, 4))
         return;
     *(uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + va) = v;
@@ -581,7 +603,7 @@ static uint32_t cas32(uint32_t va, uint32_t expect, uint32_t v)
 {
     volatile uint32_t *p;
 
-    va = bus_resolve(va);
+    va = desc_resolve(va);
     if (!guest_ok(va, 4))
         return ~expect;
     p = (volatile uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + va);
@@ -842,8 +864,17 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head,
 
             /* Report the outcome where the driver reads it, then put the
              * descriptor on the done queue, newest first. */
-            wr32(td, (rd32(td) & 0x0FFFFFFFu) | (cc << 28));
-            wr32(td + 8, *done_head);
+            {
+                uint32_t info = (rd32(td) & 0x0FFFFFFFu) | (cc << 28);
+                wr32(td, info);
+                wr32(td + 8, *done_head);
+                if (hc->ndone < (int)(sizeof hc->done / sizeof hc->done[0])) {
+                    hc->done[hc->ndone].td = td;
+                    hc->done[hc->ndone].info = info;
+                    hc->done[hc->ndone].next = *done_head;
+                    hc->ndone++;
+                }
+            }
             *done_head = td;
             completed++;
 
@@ -865,6 +896,41 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head,
 static void ohci_publish_done(OhciController *hc, uint32_t done_head)
 {
     uint32_t hcca = hc->reg[HcHCCA / 4];
+
+    /* Only descriptors still as this pass left them. A driver that cancels
+     * a transfer takes its descriptors back and frees them -- XAPI's USB
+     * stack fills a freed TD with 0xCC -- and one claimed and completed
+     * earlier in the pass, then freed before the pass published, went out
+     * on the done queue anyway: the done-queue DPC (sub_0026B5E6) followed
+     * its poisoned request pointer and faulted at boot (0xCCCCCCCC). A TD
+     * whose status or link changed since completion is no longer one the
+     * driver is waiting for, and is left off. */
+    if (hc->ndone > 0 && hc->ndone < (int)(sizeof hc->done / sizeof hc->done[0])) {
+        uint32_t head = 0;
+        int i, dropped = 0;
+        for (i = 0; i < hc->ndone; i++) {
+            uint32_t td = hc->done[i].td;
+            if (rd32(td) != hc->done[i].info || rd32(td + 8) != hc->done[i].next) {
+                dropped++;
+                continue;
+            }
+            wr32(td + 8, head);
+            head = td;
+        }
+        if (dropped) {
+            static unsigned n;
+            if (n++ < 8) {
+                fprintf(stderr, "  [OHCI%d] %d completed TD(s) changed by the "
+                        "driver before publication; left off the done queue\n",
+                        hc->index, dropped);
+                fflush(stderr);
+            }
+        }
+        done_head = head;
+    }
+    hc->ndone = 0;
+    if (!done_head)
+        return;
 
     if (s_trace) {
         uint32_t td = done_head;
@@ -1232,6 +1298,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
         uint32_t control, enable, status;
         uint32_t pass_done = 0;     /* this pass's done queue, newest first */
 
+        hc->ndone = 0;              /* this pass's completion record */
         Sleep(OHCI_TICK_MS);
         control = hc->reg[HcControl / 4];
         enable  = hc->reg[HcInterruptEnable / 4];
