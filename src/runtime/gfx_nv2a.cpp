@@ -2311,10 +2311,12 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         (tex == r.tex || w <= 4.0f * h)) {
         mode = r.mode;   // the next glyph of the same string, or its button icon
         rx0 = std::min(r.x0, x0);
-    } else if (run && r.x1 - r.x0 <= 2.0f * rh && y0 >= r.y1 - 0.5f * h && y0 <= r.y1 + h &&
-               x0 <= r.x1 + 2.0f * h && x1 >= r.x0) {
-        mode = r.mode;   // a label just under a button icon
-    } else if (run && w <= 2.0f * h && r.y0 >= y1 - 0.5f * rh && r.y0 <= y1 + rh &&
+    } else if (run && tex != r.tex && r.x1 - r.x0 <= 2.0f * rh && y0 >= r.y1 - 0.5f * h &&
+               y0 <= r.y1 + h && x0 <= r.x1 + 2.0f * h && x1 >= r.x0) {
+        // A label just under a button icon. The icon has its own texture: a
+        // glyph over the next text row is a separate field, not an icon.
+        mode = r.mode;
+    } else if (run && tex != r.tex && w <= 2.0f * h && r.y0 >= y1 - 0.5f * rh && r.y0 <= y1 + rh &&
                x1 >= r.x0 - 2.0f * h && x0 <= r.x1) {
         mode = r.mode;   // a button icon over its label, drawn after it ("A" over "SELECT")
     } else if (x0 < zl && x1 > zr) {
