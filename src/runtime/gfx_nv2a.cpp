@@ -250,7 +250,7 @@ void main() {
     vec2 ndc = a_pos.xy / u_surface * 2.0 - 1.0;   // guest row y -> GL row y
     float z = clamp(a_pos.z * u_zscale, 0.0, 1.0) * 2.0 - 1.0;
     gl_Position = vec4(ndc * w, z * w, w);
-    if (w != 1.0) gl_Position.x *= u_ws_x;   // perspective only (see ws_scale_for)
+    gl_Position.x *= u_ws_x;   // 16:9, per draw (see ws_scale_cpu)
     v_color = unpack_argb(a_diffuse);
     v_specular = unpack_argb(a_specular);
     v_uv = vec3(a_uv / u_texsize, 1.0);
@@ -1712,23 +1712,33 @@ void apply_scissor(uint32_t on, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t 
     gl.glScissor(gx0, gy0, std::max(gx1 - gx0, 0), std::max(gy1 - gy0, 0));
 }
 
-void apply_state(const Nv2aRenderState *rs, const Nv2aSurface *surf) {
-    apply_masks(rs);
-    // The surface clip, narrowed by the window clip (the baserunner inset's
-    // geometry spans the screen). Nothing is drawn outside the surface clip:
-    // the target can be larger (a Clear over the whole buffer grows it), and
-    // TW05's last full-screen pass reaches past its 576x448 clip at +32,+16,
-    // which drew white into the margins.
+// The surface clip, narrowed by the window clip (the baserunner inset's
+// geometry spans the screen). Nothing is drawn outside the surface clip: the
+// target can be larger (a Clear over the whole buffer grows it), and TW05's
+// last full-screen pass reaches past its 576x448 clip at +32,+16, which drew
+// white into the margins. A draw narrowed for 16:9 (ws_x below 1, about
+// x = cx) has its window clip narrowed alike, so what it clips stays put.
+void apply_draw_clip(const Nv2aRenderState *rs, const Nv2aSurface *surf, float ws_x, float cx) {
     uint32_t x0 = surf->clip_x, y0 = surf->clip_y, x1 = surf->width, y1 = surf->height;
     if (rs->scissor_enable) {
-        x0 = std::max(x0, rs->scissor_x0);
+        uint32_t sx0 = rs->scissor_x0, sx1 = rs->scissor_x1;
+        if (ws_x != 1.0f) {
+            sx0 = static_cast<uint32_t>(std::max(0.0f, cx + (static_cast<float>(sx0) - cx) * ws_x));
+            sx1 = static_cast<uint32_t>(std::max(0.0f, cx + (static_cast<float>(sx1) - cx) * ws_x + 0.999f));
+        }
+        x0 = std::max(x0, sx0);
         y0 = std::max(y0, rs->scissor_y0);
-        x1 = std::min(x1, rs->scissor_x1);
+        x1 = std::min(x1, sx1);
         y1 = std::min(y1, rs->scissor_y1);
     }
     if (x1 < x0) x1 = x0;
     if (y1 < y0) y1 = y0;
     apply_scissor(1, x0, y0, x1, y1);
+}
+
+void apply_state(const Nv2aRenderState *rs, const Nv2aSurface *surf) {
+    apply_masks(rs);
+    apply_draw_clip(rs, surf, 1.0f, 0.0f);
     if (rs->blend_enable) {
         gl.glEnable(GL_BLEND);
         gl.glBlendFunc(rs->blend_src, rs->blend_dst);
@@ -2231,12 +2241,42 @@ void apply_combiner(const Nv2aBatch *b, bool textured) {
 // with a wider view.
 // Only on 4:3 colour surfaces (the frame and its downsampled copies), not on
 // square shadow or reflection maps another pass projects back into the scene.
-// ponytail: 2D (HUD, menus, movies) stays stretched; the title culls to its
-// own 4:3 frustum, so an object just past the old edge can pop in late.
+// Screen-space batches: ws_scale_cpu. ponytail: a vertex program's 2D
+// (w = 1) stays wide; the title culls to its own 4:3 frustum, so an object
+// just past the old edge can pop in late.
 float ws_scale_for(const Nv2aSurface *surf) {
     if (!s.widescreen || !surf->height) return 1.0f;
     const float aspect = static_cast<float>(surf->width) / static_cast<float>(surf->height);
     return aspect > 1.25f && aspect < 1.42f ? s.ws_x : 1.0f;
+}
+
+// The 16:9 scale of one screen-space (executor-transformed) batch. The 3D is
+// narrowed (ws_scale_for), and the 2D drawn over it has to be too, or every
+// icon, bar and letter is 4/3 wide: TW05's HUD and menus are designed for a
+// 4:3 screen. Both narrow about the same centre, so 2D placed over a 3D
+// point (the aim marker, "22ft") stays on it. What stays wide is what should
+// fill the 16:9 frame: backdrops (a quad a third of the clip or more each
+// way: the menu's 224x224 background tiles and swirls) and composites of a
+// render target (the menu golfer's pass, already narrowed when it was drawn).
+// A movie (the EA player's Y/Cb/Cr planes on stages 0-2) is narrowed
+// whatever its size: 4:3 between pillars rather than stretched.
+// ponytail: a large HUD panel reads as a backdrop and stays 4/3 wide.
+float ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sampled) {
+    const float k = ws_scale_for(surf);
+    if (k == 1.0f) return 1.0f;
+    float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
+    for (uint32_t i = 0; i < b->count; ++i) {
+        const Nv2aVertex &v = b->vertices[i];
+        if (v.rhw != 1.0f) return k;   // perspective
+        x0 = std::min(x0, v.x); x1 = std::max(x1, v.x);
+        y0 = std::min(y0, v.y); y1 = std::max(y1, v.y);
+    }
+    if (b->stage_tex[1] && b->stage_tex[2]) return k;   // a movie
+    if (rt_sampled) return 1.0f;
+    const float cw = static_cast<float>(surf->width - surf->clip_x);
+    const float ch = static_cast<float>(surf->height - surf->clip_y);
+    if (x1 - x0 >= cw / 3.0f && y1 - y0 >= ch / 3.0f) return 1.0f;   // a backdrop
+    return k;
 }
 
 void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
@@ -2252,7 +2292,6 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     apply_state(b->state, surf);
     s.ubo.surf[0] = static_cast<float>(t->width);
     s.ubo.surf[1] = static_cast<float>(t->height);
-    s.ubo.ff[3] = ws_scale_for(surf);
     note_draw_clip(*t, surf);
     // Stages 1-3 (2D only here): each vertex carries texel coordinates, so
     // the scale is 1 / texture size. As in be_draw_program, each is bound on
@@ -2273,6 +2312,11 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     s.ubo.tcm[1][3] = 0.0f;
     s.last_bind = b->texture ? "cached" : "none";
     const bool textured = bind_texture(b->texture);
+    {
+        const bool rt = std::strcmp(s.last_bind, "rendertarget") == 0 || std::strcmp(s.last_bind, "feedback") == 0;
+        s.ubo.ff[3] = ws_scale_cpu(surf, b, rt);
+        if (s.ubo.ff[3] != 1.0f) apply_draw_clip(b->state, surf, s.ubo.ff[3], static_cast<float>(t->width) * 0.5f);
+    }
     if (s.trace_active) {
         const Nv2aRenderState *rs = b->state;
         const Nv2aTexture *tx = b->texture;
@@ -2292,6 +2336,18 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
                      rs->alpha_test_enable, rs->alpha_func, rs->alpha_ref, rs->depth_test_enable,
                      rs->depth_func, rs->depth_write, rs->cull_enable, rs->color_mask, v0.diffuse,
                      v0.u, v0.v, v0.x, v0.y);
+        float bx0 = 1e30f, bx1 = -1e30f, by0 = 1e30f, by1 = -1e30f, zmin = 1e30f, zmax = -1e30f;
+        bool flat = true;
+        for (uint32_t i = 0; i < b->count; ++i) {
+            const Nv2aVertex &v = b->vertices[i];
+            bx0 = std::min(bx0, v.x); bx1 = std::max(bx1, v.x);
+            by0 = std::min(by0, v.y); by1 = std::max(by1, v.y);
+            zmin = std::min(zmin, v.z); zmax = std::max(zmax, v.z);
+            flat = flat && v.rhw == 1.0f;
+        }
+        std::fprintf(stderr, "[GFXTRACE]   box %.1f..%.1f x %.1f..%.1f z %g..%g %s stages %d%d%d ws %.3f\n", bx0, bx1,
+                     by0, by1, zmin, zmax, flat ? "2d" : "3d", b->stage_tex[1] != nullptr, b->stage_tex[2] != nullptr,
+                     b->stage_tex[3] != nullptr, s.ubo.ff[3]);
         // TW05_GFX_TRACE_VERTS=<draw #>: also list that draw's vertices.
         static const char *tv = std::getenv("TW05_GFX_TRACE_VERTS");
         if (tv && std::strtoul(tv, nullptr, 0) == s.trace_n - 1)
@@ -2790,10 +2846,11 @@ void host_capture(const Target &t) {
 constexpr const char *kPresentVs = R"(
 out vec2 v_pt;
 uniform vec4 u_src;   // the part shown (present_crop): x0 y0 x1 y1, 0..1
+uniform float u_xs;   // x scale about the centre (16:9 movie overlay); 1
 void main() {
     vec2 p = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
     v_pt = mix(u_src.xy, u_src.zw, vec2(p.x, 1.0 - p.y));   // guest row 0 (texture row 0) at the top
-    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+    gl_Position = vec4((p.x * 2.0 - 1.0) * u_xs, p.y * 2.0 - 1.0, 0.0, 1.0);
 }
 )";
 constexpr const char *kPresentFs = R"(
@@ -3004,6 +3061,7 @@ void host_present(Target &t) {
         const float tw = static_cast<float>(t.width), th = static_cast<float>(t.height);
         const float src[4] = {crop.x0 / tw, crop.y0 / th, crop.x1 / tw, crop.y1 / th};
         gl.glUniform4fv(gl.glGetUniformLocation(prog, "u_src"), 1, src);
+        gl.glUniform1f(gl.glGetUniformLocation(prog, "u_xs"), 1.0f);
         gl.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         // The video overlay (movies), in the flipped surface's pixels.
         s.ov_px.resize(static_cast<size_t>(t.width) * t.height);
@@ -3034,7 +3092,10 @@ void host_present(Target &t) {
             gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             gl.glBlendEquation(0x8006u);   // GL_FUNC_ADD
             gl.glUniform1f(alpha, 1.0f);
+            // 16:9: a movie is 4:3, pillarboxed, not stretched.
+            gl.glUniform1f(gl.glGetUniformLocation(prog, "u_xs"), s.widescreen ? s.ws_x : 1.0f);
             gl.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            gl.glUniform1f(gl.glGetUniformLocation(prog, "u_xs"), 1.0f);
             gl.glDisable(GL_BLEND);
         }
         gl.glBindTexture(GL_TEXTURE_2D, s.bound_tex);

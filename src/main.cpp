@@ -145,8 +145,9 @@ void apply_title_defaults() {
     // Native 640x480 internally. 16:9: the window is 16:9, each frame is
     // cropped to the title's 576x448 safe area, and the GPU back end narrows
     // the title's 4:3 perspective to fill it (gfx_nv2a.cpp, present_crop and
-    // ws_scale_for). 2D (HUD, menus) is still stretched. RECOMP_WIDESCREEN=0:
-    // the original 4:3 picture.
+    // ws_scale_for). 2D HUD/menu quads are squeezed to 4:3 proportions about
+    // the centre while full-screen backdrops stay full width, and FMV is
+    // pillarboxed (ws_scale_cpu). RECOMP_WIDESCREEN=0: the original 4:3 picture.
     set_default_env("RECOMP_RES_SCALE", "native");
     set_default_env("RECOMP_WIDESCREEN", "1");
     // Interactive unless RECOMP_HEADLESS. The OpenGL back end (gfx_nv2a.cpp)
