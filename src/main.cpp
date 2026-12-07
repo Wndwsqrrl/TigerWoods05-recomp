@@ -145,10 +145,14 @@ void apply_title_defaults() {
     // Native 640x480 internally. 16:9: the window is 16:9, each frame is
     // cropped to the title's 576x448 safe area, and the GPU back end narrows
     // the title's 4:3 perspective to fill it (gfx_nv2a.cpp, present_crop and
-    // ws_scale_for). 2D HUD/menu quads are squeezed to 4:3 proportions about
-    // the centre while full-screen backdrops stay full width, and FMV is
-    // pillarboxed (ws_scale_cpu). RECOMP_WIDESCREEN=0: the original 4:3 picture.
-    set_default_env("RECOMP_RES_SCALE", "native");
+    // ws_scale_for). 2D HUD/menu quads keep 4:3 proportions, anchored to the
+    // left edge, centre or right edge by where they sit, full-screen backdrops
+    // stay full width, and FMV is pillarboxed (ws_scale_cpu).
+    // RECOMP_WIDESCREEN=0: the original 4:3 picture.
+    // RECOMP_RES_SCALE: internal resolution (native, 720p, 1080p, 1440p, 4k,
+    // or a factor of 480 lines). Every colour/depth target is drawn at its
+    // guest size times the factor; guest memory still gets guest-sized pixels.
+    set_default_env("RECOMP_RES_SCALE", "1080p");
     set_default_env("RECOMP_WIDESCREEN", "1");
     // Interactive unless RECOMP_HEADLESS. The OpenGL back end (gfx_nv2a.cpp)
     // owns an SDL3 window and presents each flipped surface into it.

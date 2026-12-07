@@ -250,7 +250,8 @@ void main() {
     vec2 ndc = a_pos.xy / u_surface * 2.0 - 1.0;   // guest row y -> GL row y
     float z = clamp(a_pos.z * u_zscale, 0.0, 1.0) * 2.0 - 1.0;
     gl_Position = vec4(ndc * w, z * w, w);
-    gl_Position.x *= u_ws_x;   // 16:9, per draw (see ws_scale_cpu)
+    // 16:9, per draw (see ws_scale_cpu): x' = x * scale + anchor offset.
+    gl_Position.x = gl_Position.x * u_ws_x + u_tcm[2].w * gl_Position.w;
     v_color = unpack_argb(a_diffuse);
     v_specular = unpack_argb(a_specular);
     v_uv = vec3(a_uv / u_texsize, 1.0);
@@ -606,6 +607,10 @@ struct State {
     // 1 with 16:9 off). See ws_scale_for.
     bool widescreen = false;
     float ws_x = 1.0f;
+    float ws_l = 0.0f, ws_r = 0.0f;   // last crop's left/right edge, guest px (0, 0: whole target)
+    // The previous screen-space draw's anchor and box, so a string drawn a
+    // glyph per draw keeps the anchor of its first glyph (ws_scale_cpu).
+    struct WsRun { int mode = -1; uint32_t tex = 0; float x0 = 0, x1 = 0, y0 = 0, y1 = 0; } ws_run;
     GLuint pvao = 0, pvbo = 0, pibo = 0;
     StreamRing vring, iring, uring;   // vertices, indices, uniform blocks
     uint32_t ubo_lap = 0, const_lap = 0;   // uring lap the bound State / Consts blocks were written in
@@ -1717,14 +1722,14 @@ void apply_scissor(uint32_t on, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t 
 // target can be larger (a Clear over the whole buffer grows it), and TW05's
 // last full-screen pass reaches past its 576x448 clip at +32,+16, which drew
 // white into the margins. A draw narrowed for 16:9 (ws_x below 1, about
-// x = cx) has its window clip narrowed alike, so what it clips stays put.
-void apply_draw_clip(const Nv2aRenderState *rs, const Nv2aSurface *surf, float ws_x, float cx) {
+// x' = a x + b) has its window clip moved alike, so what it clips stays put.
+void apply_draw_clip(const Nv2aRenderState *rs, const Nv2aSurface *surf, float a, float b) {
     uint32_t x0 = surf->clip_x, y0 = surf->clip_y, x1 = surf->width, y1 = surf->height;
     if (rs->scissor_enable) {
         uint32_t sx0 = rs->scissor_x0, sx1 = rs->scissor_x1;
-        if (ws_x != 1.0f) {
-            sx0 = static_cast<uint32_t>(std::max(0.0f, cx + (static_cast<float>(sx0) - cx) * ws_x));
-            sx1 = static_cast<uint32_t>(std::max(0.0f, cx + (static_cast<float>(sx1) - cx) * ws_x + 0.999f));
+        if (a != 1.0f || b != 0.0f) {
+            sx0 = static_cast<uint32_t>(std::max(0.0f, a * static_cast<float>(sx0) + b));
+            sx1 = static_cast<uint32_t>(std::max(0.0f, a * static_cast<float>(sx1) + b + 0.999f));
         }
         x0 = std::max(x0, sx0);
         y0 = std::max(y0, rs->scissor_y0);
@@ -2250,33 +2255,85 @@ float ws_scale_for(const Nv2aSurface *surf) {
     return aspect > 1.25f && aspect < 1.42f ? s.ws_x : 1.0f;
 }
 
-// The 16:9 scale of one screen-space (executor-transformed) batch. The 3D is
-// narrowed (ws_scale_for), and the 2D drawn over it has to be too, or every
+// The 16:9 transform of one screen-space (executor-transformed) batch, as
+// x' = a x + b in target pixels. The 3D is narrowed about the centre
+// (ws_scale_for), and the 2D drawn over it has to be narrowed too, or every
 // icon, bar and letter is 4/3 wide: TW05's HUD and menus are designed for a
-// 4:3 screen. Both narrow about the same centre, so 2D placed over a 3D
-// point (the aim marker, "22ft") stays on it. What stays wide is what should
-// fill the 16:9 frame: backdrops (a quad a third of the clip or more each
-// way: the menu's 224x224 background tiles and swirls) and composites of a
-// render target (the menu golfer's pass, already narrowed when it was drawn).
-// A movie (the EA player's Y/Cb/Cr planes on stages 0-2) is narrowed
-// whatever its size: 4:3 between pillars rather than stretched.
+// 4:3 screen. Each 2D element keeps its 4:3 width but is anchored by where
+// it sits: left of 240/640 it is placed from the window's left edge, right
+// of 400/640 from the right edge, in between it stays centred, as 2D over a
+// 3D point ("22ft") must. One reaching from the left third into the right (a
+// bar under both panels) is stretched from its left-anchored left end to its
+// right-anchored right end. A string drawn a glyph per draw (and a button
+// icon beside it on the same row) keeps the anchor of its first draw.
+// What stays wide is what should fill the 16:9 frame: backdrops (a quad a
+// third of the clip or more each way: the menu's 224x224 background tiles
+// and swirls) and composites of a render target (the menu golfer's pass,
+// already narrowed when it was drawn). A movie (the EA player's Y/Cb/Cr
+// planes on stages 0-2) is narrowed about the centre whatever its size: 4:3
+// between pillars rather than stretched.
 // ponytail: a large HUD panel reads as a backdrop and stays 4/3 wide.
-float ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sampled) {
+struct WsXform { float a = 1.0f, b = 0.0f; };
+WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sampled, float tw) {
     const float k = ws_scale_for(surf);
-    if (k == 1.0f) return 1.0f;
+    if (k == 1.0f) { s.ws_run.mode = -1; return {}; }
+    const float cx = tw * 0.5f;
+    const WsXform centre{k, cx * (1.0f - k)};
     float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
     for (uint32_t i = 0; i < b->count; ++i) {
         const Nv2aVertex &v = b->vertices[i];
-        if (v.rhw != 1.0f) return k;   // perspective
+        if (v.rhw != 1.0f) { s.ws_run.mode = -1; return centre; }   // perspective
         x0 = std::min(x0, v.x); x1 = std::max(x1, v.x);
         y0 = std::min(y0, v.y); y1 = std::max(y1, v.y);
     }
-    if (b->stage_tex[1] && b->stage_tex[2]) return k;   // a movie
-    if (rt_sampled) return 1.0f;
+    const State::WsRun r = s.ws_run;
+    s.ws_run.mode = -1;
+    if (b->stage_tex[1] && b->stage_tex[2]) return centre;   // a movie
+    if (rt_sampled) return {};
     const float cw = static_cast<float>(surf->width - surf->clip_x);
     const float ch = static_cast<float>(surf->height - surf->clip_y);
-    if (x1 - x0 >= cw / 3.0f && y1 - y0 >= ch / 3.0f) return 1.0f;   // a backdrop
-    return k;
+    if (x1 - x0 >= cw / 3.0f && y1 - y0 >= ch / 3.0f) return {};   // a backdrop
+    // The crop's edges (the whole target before the first crop).
+    const float el = s.ws_r > s.ws_l ? s.ws_l : 0.0f;
+    const float er = s.ws_r > s.ws_l ? s.ws_r : tw;
+    // The whole 4:3 frame's edge lands on the crop's: the badge and club icon
+    // TW05 places partly in the overscan margin are shown whole.
+    const WsXform left{k, el}, right{k, er - k * tw};
+    const float zl = tw * (240.0f / 640.0f), zr = tw * (400.0f / 640.0f);
+    int mode;   // 0 left, 1 centre, 2 right, 3 stretched between
+    const uint32_t tex = b->texture ? b->texture->offset : 0;
+    const float h = y1 - y0;
+    const float rh = r.y1 - r.y0, w = x1 - x0;
+    const float ov = std::min(y1, r.y1) - std::max(y0, r.y0);   // rows shared with the last run
+    const bool run = r.mode >= 0 && r.mode <= 2;
+    float rx0 = x0;   // the run's left end
+    if (run && ov > 0.5f * std::min(h, rh) && x0 >= r.x1 - 0.5f * h && x0 <= r.x1 + 1.5f * h &&
+        (tex == r.tex || w <= 4.0f * h)) {
+        mode = r.mode;   // the next glyph of the same string, or its button icon
+        rx0 = std::min(r.x0, x0);
+    } else if (run && r.x1 - r.x0 <= 2.0f * rh && y0 >= r.y1 - 0.5f * h && y0 <= r.y1 + h &&
+               x0 <= r.x1 + 2.0f * h && x1 >= r.x0) {
+        mode = r.mode;   // a label just under a button icon
+    } else if (run && w <= 2.0f * h && r.y0 >= y1 - 0.5f * rh && r.y0 <= y1 + rh &&
+               x1 >= r.x0 - 2.0f * h && x0 <= r.x1) {
+        mode = r.mode;   // a button icon over its label, drawn after it ("A" over "SELECT")
+    } else if (x0 < zl && x1 > zr) {
+        mode = 3;
+    } else {
+        const float mid = (x0 + x1) * 0.5f;
+        mode = mid < zl ? 0 : mid > zr ? 2 : 1;
+    }
+    if (mode != 3) s.ws_run = {mode, tex, rx0, x1, y0, y1};
+    switch (mode) {
+    case 0: return left;
+    case 2: return right;
+    case 3: {
+        const float l = left.a * x0 + left.b, rr = right.a * x1 + right.b;
+        const float a = (rr - l) / (x1 - x0);
+        return {a, l - a * x0};
+    }
+    default: return centre;
+    }
 }
 
 void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
@@ -2314,8 +2371,12 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     const bool textured = bind_texture(b->texture);
     {
         const bool rt = std::strcmp(s.last_bind, "rendertarget") == 0 || std::strcmp(s.last_bind, "feedback") == 0;
-        s.ubo.ff[3] = ws_scale_cpu(surf, b, rt);
-        if (s.ubo.ff[3] != 1.0f) apply_draw_clip(b->state, surf, s.ubo.ff[3], static_cast<float>(t->width) * 0.5f);
+        const float tw = static_cast<float>(t->width);
+        const WsXform xf = ws_scale_cpu(surf, b, rt, tw);
+        s.ubo.ff[3] = xf.a;
+        // NDC offset of x' = a x + b with ndc = x / tw * 2 - 1.
+        s.ubo.tcm[2][3] = xf.a - 1.0f + 2.0f * xf.b / tw;
+        if (xf.a != 1.0f || xf.b != 0.0f) apply_draw_clip(b->state, surf, xf.a, xf.b);
     }
     if (s.trace_active) {
         const Nv2aRenderState *rs = b->state;
@@ -2345,9 +2406,9 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
             zmin = std::min(zmin, v.z); zmax = std::max(zmax, v.z);
             flat = flat && v.rhw == 1.0f;
         }
-        std::fprintf(stderr, "[GFXTRACE]   box %.1f..%.1f x %.1f..%.1f z %g..%g %s stages %d%d%d ws %.3f\n", bx0, bx1,
+        std::fprintf(stderr, "[GFXTRACE]   box %.1f..%.1f x %.1f..%.1f z %g..%g %s stages %d%d%d ws %.3f %+.3f\n", bx0, bx1,
                      by0, by1, zmin, zmax, flat ? "2d" : "3d", b->stage_tex[1] != nullptr, b->stage_tex[2] != nullptr,
-                     b->stage_tex[3] != nullptr, s.ubo.ff[3]);
+                     b->stage_tex[3] != nullptr, s.ubo.ff[3], s.ubo.tcm[2][3]);
         // TW05_GFX_TRACE_VERTS=<draw #>: also list that draw's vertices.
         static const char *tv = std::getenv("TW05_GFX_TRACE_VERTS");
         if (tv && std::strtoul(tv, nullptr, 0) == s.trace_n - 1)
@@ -2994,9 +3055,12 @@ Crop present_crop(Target &t) {
             c = {top->x0, top->y0, x1, y1};
     }
     for (auto &k : t.clips) k = {};
-    if (s.widescreen)
+    if (s.widescreen) {
         s.ws_x = static_cast<float>(c.x1 - c.x0) / static_cast<float>(c.y1 - c.y0) *
                  static_cast<float>(s.out_h) / static_cast<float>(s.out_w);
+        s.ws_l = static_cast<float>(c.x0);
+        s.ws_r = static_cast<float>(c.x1);
+    }
     return c;
 }
 
