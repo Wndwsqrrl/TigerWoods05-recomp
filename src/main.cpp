@@ -91,6 +91,16 @@ void apply_title_defaults() {
 #if TW05_DEFAULT_GUEST_LOCK
     set_default_env("RECOMP_GUEST_LOCK", "1");
 #endif
+    // The console's one-CPU DISPATCH_LEVEL guarantee: a thread's raise and the
+    // DPCs and ISRs serialize. XAPI's USB driver pops its transfer-descriptor
+    // free list ([0x3DA52C], sub_0026BD58) at DISPATCH from both the title
+    // thread submitting a control request (rumble) and the done-queue DPC
+    // re-arming the pad's interrupt endpoint. Running side by side, both took
+    // the same descriptor: one transfer's SETUP descriptor sat on the pad's
+    // endpoint, was retired and freed twice, and the free list then handed
+    // out the endpoint descriptor itself as a transfer descriptor. The pad
+    // went silent during the intro movie on nearly every boot.
+    set_default_env("RECOMP_DISPATCH_GATE", "1");
     set_default_env("RECOMP_VBLANK", "paced");
     // Reads on handles opened for asynchronous I/O return STATUS_PENDING and
     // complete through the event, as on the console. Completed synchronously,

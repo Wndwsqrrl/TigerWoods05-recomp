@@ -1373,13 +1373,22 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
          * moves. */
         {
             uint32_t hcca = hc->reg[HcHCCA / 4];
+            uint32_t was = hc->reg[HcFmNumber / 4];
 
-            hc->reg[HcFmNumber / 4] =
-                (hc->reg[HcFmNumber / 4] + OHCI_TICK_MS) & 0xFFFFu;
+            hc->reg[HcFmNumber / 4] = (was + OHCI_TICK_MS) & 0xFFFFu;
             /* HccaFrameNumber is 16 bits at +0x80 with a pad above it that the
              * controller zeroes, so a dword write is what hardware does. */
             if (hcca)
                 wr32(hcca + 0x80, hc->reg[HcFmNumber / 4]);
+            /* FrameNumberOverflow: bit 15 of the frame number toggled
+             * (OHCI 1.0a, 7.1.4). Drivers extend the 16-bit number with it:
+             * XAPI's (sub_0026AFA8) keeps the high half at +0x418 and bumps
+             * it on FNO. Never raised, the extended number fell back by 64K
+             * at each wrap, and an endpoint paused with sKip waiting for
+             * "the next frame" stayed paused until the count climbed back,
+             * about a minute at this tick. */
+            if ((was ^ hc->reg[HcFmNumber / 4]) & 0x8000u)
+                ohci_status_or(hc, INTR_FNO);
             ohci_status_or(hc, INTR_SF);
         }
 

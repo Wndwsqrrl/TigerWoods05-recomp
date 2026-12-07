@@ -377,3 +377,8 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     RECOMP_WATCH writes that store that value.
   src/kernel/kernel_bridge.c (MIT): the NtReadFile [READ] trace names the
     destination buffer (buf=).
+  src/usb/ohci.c (MIT): FrameNumberOverflow (INTR_FNO) is raised whenever
+    bit 15 of the frame number toggles. XAPI extends the 16-bit frame number
+    on FNO; without it the extended count fell back 64K frames at each wrap
+    and an endpoint paused with sKip until "the next frame" stayed paused
+    until the count climbed back.
