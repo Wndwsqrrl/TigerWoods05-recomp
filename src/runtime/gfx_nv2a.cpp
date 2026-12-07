@@ -2260,7 +2260,7 @@ float ws_scale_for(const Nv2aSurface *surf) {
 // (ws_scale_for), and the 2D drawn over it has to be narrowed too, or every
 // icon, bar and letter is 4/3 wide: TW05's HUD and menus are designed for a
 // 4:3 screen. Each 2D element keeps its 4:3 width but is anchored by where
-// it sits: left of 240/640 it is placed from the window's left edge, right
+// it sits: left of 276/640 it is placed from the window's left edge, right
 // of 400/640 from the right edge, in between it stays centred, as 2D over a
 // 3D point ("22ft") must. One reaching from the left third into the right (a
 // bar under both panels) is stretched from its left-anchored left end to its
@@ -2299,7 +2299,11 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     // The whole 4:3 frame's edge lands on the crop's: the badge and club icon
     // TW05 places partly in the overscan margin are shown whole.
     const WsXform left{k, el}, right{k, er - k * tw};
-    const float zl = tw * (240.0f / 640.0f), zr = tw * (400.0f / 640.0f);
+    // The left zone ends in the gap between TW05's HUD panels (left bars end
+    // at x 236, right bars start at 283): "400 yds" and "252 yards" (centres
+    // near 250) close the left panel and stay with its bars. "22ft" (centre
+    // 347, over the aim point) stays centred; "2 MPH" (418) is right.
+    const float zl = tw * (276.0f / 640.0f), zr = tw * (400.0f / 640.0f);
     int mode;   // 0 left, 1 centre, 2 right, 3 stretched between
     const uint32_t tex = b->texture ? b->texture->offset : 0;
     const float h = y1 - y0;
