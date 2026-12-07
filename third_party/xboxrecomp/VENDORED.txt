@@ -375,3 +375,5 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     leaves off any the driver changed meanwhile.
   src/kernel/xbox_memory_layout.c (MIT): RECOMP_WATCH_VALUE=<hex> reports only
     RECOMP_WATCH writes that store that value.
+  src/kernel/kernel_bridge.c (MIT): the NtReadFile [READ] trace names the
+    destination buffer (buf=).

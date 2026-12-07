@@ -181,7 +181,6 @@ extern "C" void sub_00094800_gen(void);
 static bool guest_ram(uint32_t p) {
     return (p >= 0x00010000u && p < 0x08000000u) || (p >= 0x80000000u && p < 0x88000000u);
 }
-thread_local bool t_in_94800 = false;
 extern "C" void sub_00094800(void) {
     if (guest_word(kRenderCtxVa) == 0) {
         static std::atomic<int> logged{0};
@@ -190,35 +189,7 @@ extern "C" void sub_00094800(void) {
         g_esp += 4;   // pop the return address
         return;
     }
-    t_in_94800 = true;
     sub_00094800_gen();
-    t_in_94800 = false;
-}
-
-// sub_00179E30: the title's memcpy (cdecl dst, src, n; returns dst). Inside
-// sub_00094800, once a scene switch has left the terrain code reading freed
-// objects (the end of the attract demo, the way into a round), the bucket
-// copies take their pointers and sizes from reused memory: dst 0x500 with n
-// 0xFB7203C0, or a NULL base plus offsets (dst 0xC0, src 0xB0). A copy that
-// is not wholly inside guest RAM, or larger than 4 MB, is dropped instead of
-// faulting the host.
-static bool guest_range(uint32_t p, uint32_t n) {
-    const uint64_t lo = p & 0x7FFFFFFFu;
-    return guest_ram(p) && lo + n <= 0x08000000u;
-}extern "C" void sub_00179E30_gen(void);
-extern "C" void sub_00179E30(void) {
-    if (t_in_94800) {
-        const uint32_t dst = guest_word(g_esp + 4), src = guest_word(g_esp + 8), n = guest_word(g_esp + 12);
-        if (n > 0x00400000u || (n && (!guest_range(dst, n) || !guest_range(src, n)))) {
-            static std::atomic<int> logged{0};
-            if (logged.fetch_add(1) < 4)
-                std::fprintf(stderr, "[TW05] sub_00094800 copy dropped: dst %08X src %08X n %08X\n", dst, src, n);
-            g_eax = dst;
-            g_esp += 4;   // pop the return address; the caller pops the arguments
-            return;
-        }
-    }
-    sub_00179E30_gen();
 }
 
 // View slots: four at 0x2DB1F0, 0x298 bytes apart (+0 the view object,
