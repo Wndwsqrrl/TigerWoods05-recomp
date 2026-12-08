@@ -1,0 +1,18 @@
+// Android (arm64-v8a) wrapper around the CMake project at the repo root.
+// Versions follow third_party/SDL/android-project (AGP 8.7.3, Gradle 8.12).
+buildscript {
+    repositories {
+        mavenCentral()
+        google()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.7.3'
+    }
+}
+
+allprojects {
+    repositories {
+        mavenCentral()
+        google()
+    }
+}

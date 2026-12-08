@@ -425,3 +425,8 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     entries, lists that directory's entries whose names the first does not
     have (case insensitive), on Windows and POSIX. Used to layer a mods/
     folder over game_data in the title's directory searches.
+  src/kernel/kernel_bridge.c (MIT): the RECOMP_DPC_STATS long-DPC monitor's
+    host-side capture (suspend the timer thread, read its context, scan its
+    stack for exe RVAs) is built on Windows only; elsewhere the monitor
+    reports the guest frame alone. The unguarded Win32 calls broke the
+    Android (arm64) build.

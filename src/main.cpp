@@ -5,6 +5,14 @@
 //   save_dir  emulated T:/U: root (default: saves)
 //
 // RECOMP_HEADLESS=1: no window (boot tests).
+//
+// Android: no arguments. The data root (game_data/, saves/, mods/, assets/)
+// is TW05_DATA_ROOT, else the app's external files directory
+// (/sdcard/Android/data/org.tw2005/files) when it holds game_data/default.xbe,
+// else /sdcard/tw2005 when that does; the process works from there, logs to
+// tw2005.log and reads KEY=VALUE switches from tw2005.env in it. SDL's main
+// thread keeps the window and the event pump (gfx_nv2a.cpp); the guest runs
+// on a thread of its own.
 
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +23,12 @@
 #include <fstream>
 #include <string>
 #include <vector>
+
+#if defined(__ANDROID__)
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <pthread.h>
+#endif
 
 extern "C" {
 // xboxrecomp public API (kernel.h / xbox_memory_layout.h)
@@ -41,6 +55,10 @@ void tw_vfs_init(const char *game_dir, const char *mods_dir);
 int tw_saves_resign(const char *save_root);
 void tw_xonline_init(void);
 void tw_gfx_init(void);   // gfx_nv2a.cpp: OpenGL 3.3 / ES 3.0 NV2A back end
+void tw_gfx_main_thread(void);   // Android: window + events on SDL's main thread
+void xbox_GuestCpuJoin(void);
+void xbox_GuestCpuPart(void);
+void xbox_DpcMarkGuestThread(void);
 
 // recomp_gen
 int recomp_dispatch_init(void);
@@ -180,9 +198,63 @@ std::vector<char> read_file(const fs::path &p) {
     if (!f.read(buf.data(), size)) return {};
     return buf;
 }
+
+#if defined(__ANDROID__)
+// The data root: see the header comment.
+fs::path android_data_root() {
+    std::error_code ec;
+    auto has_game = [&ec](const fs::path &r) { return fs::exists(r / "game_data" / "default.xbe", ec); };
+    if (const char *e = std::getenv("TW05_DATA_ROOT"); e && *e) return e;
+    fs::path app;
+    if (const char *p = SDL_GetAndroidExternalStoragePath()) app = p;
+    if (!app.empty() && has_game(app)) return app;
+    if (has_game("/sdcard/tw2005")) return "/sdcard/tw2005";
+    return app.empty() ? fs::path("/sdcard/tw2005") : app;
+}
+
+void android_enter_data_root() {
+    const fs::path root = android_data_root();
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    for (const char *d : {"game_data", "saves", "mods", "assets"}) fs::create_directories(root / d, ec);
+    fs::current_path(root, ec);
+    const std::string log = (root / "tw2005.log").string();
+    std::freopen(log.c_str(), "w", stdout);
+    std::freopen(log.c_str(), "a", stderr);
+    std::printf("[BOOT] data root %s%s\n", root.string().c_str(), ec ? " (not usable)" : "");
+    // tw2005.env: KEY=VALUE lines (# comments), the way to set RECOMP_* /
+    // TW05_* switches without a shell. They win over the title defaults.
+    std::ifstream env(root / "tw2005.env");
+    for (std::string line; std::getline(env, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t eq = line.find('=');
+        if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
+        setenv(line.substr(0, eq).c_str(), line.substr(eq + 1).c_str(), 1);
+        std::printf("[BOOT] env %s\n", line.c_str());
+    }
+}
+
+// The guest thread: lifted code recurses on the native stack, so it gets far
+// more than a default pthread.
+void *guest_thread(void *) {
+    // This thread runs the entry point, so it holds the guest CPU (main()
+    // gave back the hold xbox_kernel_bridge_init took).
+    xbox_DpcMarkGuestThread();
+    xbox_GuestCpuJoin();
+    g_esp = g_xbox_stack_base + g_xbox_stack_size - 16;
+    std::printf("[BOOT] entering xbe_entry_point (esp=0x%08X)\n", g_esp);
+    xbe_entry_point();
+    std::printf("[BOOT] guest returned\n");
+    std::fflush(stdout);
+    std::_Exit(0);
+}
+#endif
 }  // namespace
 
 int main(int argc, char **argv) {
+#if defined(__ANDROID__)
+    android_enter_data_root();
+#endif
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     tw_async_log_start();   // TW05_SYNC_LOG=1: write directly
@@ -238,6 +310,26 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "[BOOT] flat dispatch unavailable; using binary search\n");
     xbox_WatchdogStart();
 
+#if defined(__ANDROID__)
+    // xbox_kernel_bridge_init joined this thread to the guest CPU; from here it
+    // only keeps the window, so it lets go before the guest thread takes over.
+    xbox_GuestCpuPart();
+    {
+        pthread_attr_t attr;
+        pthread_t th;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 64u << 20);
+        const int rc = pthread_create(&th, &attr, guest_thread, nullptr);
+        pthread_attr_destroy(&attr);
+        if (rc != 0) {
+            std::fprintf(stderr, "[BOOT] cannot start the guest thread\n");
+            return 1;
+        }
+        pthread_detach(th);
+    }
+    tw_gfx_main_thread();   // window + events until the process exits
+    return 0;
+#else
     g_esp = g_xbox_stack_base + g_xbox_stack_size - 16;
     std::printf("[BOOT] entering xbe_entry_point (esp=0x%08X)\n", g_esp);
     xbe_entry_point();
@@ -246,4 +338,5 @@ int main(int argc, char **argv) {
     xbox_kernel_shutdown();
     xbox_MemoryLayoutShutdown();
     return 0;
+#endif
 }

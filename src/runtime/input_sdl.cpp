@@ -14,8 +14,13 @@
 //                16-bit range survives outside the deadzone, no quantization.
 //
 // TW05_STICK_DEADZONE (0..0.5, default 0.08) sets the radial deadzone.
+//
+// The on-screen touch pad (touch_pad.cpp) is port 0's pad while it is shown
+// (RECOMP_TOUCH_CONTROLS=1: merged with a physical pad there).
 
 #include <SDL3/SDL.h>
+
+#include "touch_pad.h"
 
 #include <algorithm>
 #include <array>
@@ -76,9 +81,31 @@ std::array<Port, kMaxPorts> g_ports;
 // Whether the gamepad on port 0 is a PlayStation pad: button prompts in
 // RECOMP_BUTTON_PROMPTS=auto follow it, switching live when it changes.
 std::atomic<int> g_port0_ps{0};
+std::atomic<bool> g_port0_open{false};
 bool g_sdl_ok = false;
 std::chrono::steady_clock::time_point g_next_scan{};
 float g_deadzone = 0.08f;
+
+// Touch pad as port 0 (caller holds g_lock for the packet state).
+uint32_t g_touch_packet = 0;
+XboxGamepad g_touch_last{};
+
+bool any_pad_open_locked() {
+    return std::any_of(g_ports.begin(), g_ports.end(), [](const Port &p) { return p.pad; });
+}
+
+bool touch_on_locked() { return tw_touch_active(any_pad_open_locked()); }
+
+XboxGamepad from_touch(const TouchPadState &t) {
+    XboxGamepad g{};
+    g.wButtons = t.buttons;
+    std::memcpy(g.bAnalogButtons, t.analog, sizeof g.bAnalogButtons);
+    g.sThumbLX = t.lx;
+    g.sThumbLY = t.ly;
+    g.sThumbRX = t.rx;
+    g.sThumbRY = t.ry;
+    return g;
+}
 
 uint8_t trigger_to_byte(int16_t v) {
     return static_cast<uint8_t>(std::clamp<int32_t>(v, 0, 32767) * 255 / 32767);
@@ -132,6 +159,7 @@ void rescan_locked() {
     }
     SDL_free(ids);
     int ps = 0;
+    g_port0_open = g_ports[0].pad != nullptr;
     if (SDL_Gamepad *pad = g_ports[0].pad) {
         const SDL_GamepadType t = SDL_GetGamepadType(pad);
         ps = t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5;
@@ -220,6 +248,22 @@ extern "C" uint32_t xbox_InputGetState(uint32_t port, XboxInputState *state) {
                 state->Gamepad = g;
                 have_pad = true;
             }
+            TouchPadState t;
+            if (port == 0 && touch_on_locked() && tw_touch_state(&t)) {
+                const XboxGamepad g = from_touch(t);
+                if (std::memcmp(&g, &g_touch_last, sizeof g) != 0) {
+                    g_touch_last = g;
+                    ++g_touch_packet;
+                }
+                if (have_pad) {
+                    xbox_InputMap_PadMerge(&state->Gamepad, &g);
+                    state->dwPacketNumber += g_touch_packet;
+                } else {
+                    state->Gamepad = g;
+                    state->dwPacketNumber = g_touch_packet;
+                    have_pad = true;
+                }
+            }
         }
     }
 
@@ -249,14 +293,14 @@ extern "C" uint32_t xbox_InputSetState(uint32_t port, const XboxVibration *vib) 
 extern "C" int xbox_InputIsConnected(uint32_t port) {
     if (port >= kMaxPorts) return 0;
     std::lock_guard lk(g_lock);
-    return g_ports[port].pad != nullptr;
+    return g_ports[port].pad != nullptr || (port == 0 && touch_on_locked());
 }
 
 extern "C" uint32_t xbox_InputGetCapabilities(uint32_t port, uint32_t /*flags*/,
                                               XboxInputCapabilities *caps) {
     if (port >= kMaxPorts || !caps) return kErrorDeviceNotConnected;
     std::lock_guard lk(g_lock);
-    if (!g_ports[port].pad) return kErrorDeviceNotConnected;
+    if (!g_ports[port].pad && !(port == 0 && touch_on_locked())) return kErrorDeviceNotConnected;
     std::memset(caps, 0, sizeof *caps);
     caps->Type = 1;     // XINPUT_DEVTYPE_GAMEPAD
     caps->SubType = 1;  // XINPUT_DEVSUBTYPE_GAMEPAD
@@ -267,9 +311,13 @@ extern "C" uint32_t xbox_InputGetCapabilities(uint32_t port, uint32_t /*flags*/,
 extern "C" void xbox_InputSetMainPump(int /*on*/) {}
 extern "C" int xbox_InputAnyOpen(void) {
     std::lock_guard lk(g_lock);
-    return std::any_of(g_ports.begin(), g_ports.end(), [](const Port &p) { return p.pad; });
+    return any_pad_open_locked() || touch_on_locked();
 }
 
 // tex_replace.cpp: RECOMP_BUTTON_PROMPTS=auto picks PlayStation prompts while
-// a PlayStation pad holds port 0 (updated on each rescan, every 500 ms).
-extern "C" int tw_input_port0_playstation(void) { return g_port0_ps.load(std::memory_order_relaxed); }
+// a PlayStation pad holds port 0 (updated on each rescan, every 500 ms), or
+// while the touch pad (PlayStation shapes) is shown without a physical pad.
+extern "C" int tw_input_port0_playstation(void) {
+    return g_port0_ps.load(std::memory_order_relaxed) ||
+           (tw_touch_shown() && !g_port0_open.load(std::memory_order_relaxed));
+}

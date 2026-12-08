@@ -96,6 +96,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(tw05_runtime OBJECT
     src/runtime/input_sdl.cpp
+    src/runtime/touch_pad.cpp
     src/runtime/vfs_io.cpp
     src/runtime/tex_replace.cpp
     src/runtime/save_sign.cpp

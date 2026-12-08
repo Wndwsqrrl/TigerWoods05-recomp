@@ -3368,10 +3368,15 @@ static DWORD WINAPI dpc_long_monitor(LPVOID unused)
             uintptr_t rip = 0, rvas[24];
             unsigned nrva = 0, k, shown = 0;
             uint32_t esp;
+#ifdef _WIN32
             uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
+#else
+            uintptr_t base = 0;   /* host-side capture is Windows-only */
+#endif
             if (reported == t0)
                 continue;
             reported = t0;
+#ifdef _WIN32
             if (s_dpc_thread && SuspendThread(s_dpc_thread) != (DWORD)-1) {
                 CONTEXT c;
                 memset(&c, 0, sizeof(c));
@@ -3390,7 +3395,8 @@ static DWORD WINAPI dpc_long_monitor(LPVOID unused)
                 }
                 ResumeThread(s_dpc_thread);
             }
-            esp = s_dpc_thread_esp ? *s_dpc_thread_esp : 0;
+#endif
+            esp =s_dpc_thread_esp ? *s_dpc_thread_esp : 0;
             fprintf(stderr, "  [DPC] routine 0x%08X running %.0f ms; timer thread esp=%08X:",
                     s_dpc_run_routine, (xbox_HostNowNs() - t0) / 1e6, esp);
             for (k = 0; k < 256 && shown < 20 && esp >= 0x10000u && esp < 0x04000000u; k++) {
@@ -3431,9 +3437,11 @@ static void dpc_stats_report(void)
         if (on) {
             HANDLE h;
             s_dpc_thread_esp = &g_esp;
+#ifdef _WIN32
             DuplicateHandle(GetCurrentProcess(), GetCurrentThread(),
                             GetCurrentProcess(), &s_dpc_thread,
                             THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0);
+#endif
             h = CreateThread(NULL, 0, dpc_long_monitor, NULL, 0, NULL);
             if (h)
                 CloseHandle(h);
