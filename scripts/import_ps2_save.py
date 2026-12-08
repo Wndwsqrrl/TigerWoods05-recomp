@@ -25,13 +25,42 @@ The Xbox profile ("User N", saves/UDATA/45410054/<folder>/) is
 
 The PS2 save file (BASLUS-21002/BASLUS-21002, 404768 bytes) holds the
 title's settings and leaderboards, then a run of 0x33 fill, then the
-profile record (0x8D10 in a retail save). That record follows the Xbox
-layout at the start, sits 4 bytes earlier from the money fields on, and
-0x48 bytes later again by 0x5D00; the fields in between (appearance,
-attributes, attire, trophies, tour progress) are not mapped yet. FIELDS
-lists what is carried over. The rest of the Xbox profile comes from an
-existing Xbox profile (--template; the first "User N" under --saves by
-default), so a profile has to exist in the game first.
+profile record (0x8D10 in a retail save), 0x16770 bytes against the Xbox
+build's 0x16728. The two builds share the record's structures; PS2 packs
+a few of them differently. SEGMENTS converts the whole record (offsets
+from the Xbox title's own accessors, aligned against a retail PS2 save):
+
+    Xbox             PS2              contents
+    0x0000-0x0074    0x0000-0x0074    in use, name, unlock flags
+    0x0074 u32       0x0073 u8        (byte on PS2)
+    0x0078-0x0708    0x0074-0x0704    unlock pairs, money and earnings,
+                                      career stats, ratings, the nine
+                                      pro shop / reward unlock tables
+    0x0708 5x0xFC0   0x0718 5x0xFE0   suspended rounds, one per game mode
+                                      (a memcpy of the live round state,
+                                      which the builds lay out differently:
+                                      not carried over; name copy only)
+    0x55C8-0x56C6    0x5678-0x5776    golfer / attire data
+    0x56CC u32[30]   0x5776 u8[30]    event status
+    0x5744 u16[30]   0x5794 u16[30]   event dates
+    0x5784-0x59A8    0x57D0-0x59F4    tour records
+    0x59A8-0x164DC   0x59F0-0x16524   golfer (0x5C28, a copy of the live
+                                      golfer: game face, attributes,
+                                      equipment), rewards, course records,
+                                      legend pursuit, unlock bits
+    0x164FC-0x166EC  0x16550-0x167C0  swing set: six entries of ratings
+                                      and quaternions, 16-byte aligned on
+                                      PS2 (0x4C vs 0x60 per entry)
+    0x166EC-0x16700  0x167C0-0x167D4  legend coins (earned alongside money)
+    0x16700-0x16728  0x167D8-0x16800  time stamp (u64, 8-aligned on PS2)
+
+The PS2 record is 0x16800 bytes. Everything else in the Xbox record is
+zero, as the title's default-profile routine leaves it.
+
+Checked with a retail PS2 profile: the converted save loads with its Game
+Face, attire and equipment, and My Records/Rewards shows its full career
+(earnings, legend coins, legend tour 36/36, trophy balls 19/23, golfers and
+courses unlocked, pro shop items, handicap, records).
 """
 
 import argparse
@@ -59,13 +88,59 @@ FIELDS = [
     ('name', 0x0001, 0x0001, 'name'),
     ('earnings', 0x011C, 0x0118, 'u32'),     # career total
     ('money', 0x0124, 0x0120, 'u32'),        # spendable; the HUD's figure
-    ('time stamp', 0x16700, None, 'u64'),
+    ('legend coins', 0x166EC, 0x167C0, 'u32'),   # spendable; earned with money
+    ('coins earned', 0x166F0, 0x167C4, 'u32'),   # "Legend coin earnings"
+    ('time stamp', 0x16700, 0x167D8, 'u64'),
 ]
-PS2_HEAD = 0x200             # bytes of the PS2 record the mapped fields need
-# The golfer's name is kept again in each of the profile's five golfer
-# blocks (0xFC0 apart on Xbox, 0xFE0 on PS2) and once after them; the HUD's
-# player label reads these. Written C-string style, as the title does.
-NAME_COPIES = [0x073A + i * 0xFC0 for i in range(5)] + [0x59CA]
+PS2_RECORD_SIZE = 0x16800
+PS2_HEAD = 0x200             # bytes plausible_record looks at
+
+# (Xbox start, Xbox end, PS2 start, kind): 'copy' copies bytes; 'u8>u32'
+# and 'u8>u32x' widen PS2 bytes to Xbox dwords (one entry, or an array).
+SEGMENTS = [
+    (0x0000, 0x0074, 0x0000, 'copy'),
+    (0x0074, 0x0078, 0x0073, 'u8>u32'),
+    (0x0078, 0x0708, 0x0074, 'copy'),
+    (0x55C8, 0x56C6, 0x5678, 'copy'),
+    (0x56CC, 0x5744, 0x5776, 'u8>u32'),
+    (0x5744, 0x5780, 0x5794, 'copy'),
+    (0x5784, 0x59A8, 0x57D0, 'copy'),
+    (0x59A8, 0x164DC, 0x59F0, 'copy'),
+    # 0x164FC: swing set (sub at 0x000F1939 copies it from the live
+    # golfer), converted by convert_swing_set below.
+    (0x166EC, 0x16700, 0x167C0, 'copy'),
+    (0x16700, RECORD_SIZE, 0x167D8, 'copy'),   # u64 is 8-aligned on PS2
+]
+# Swing set: a byte and a float, then six entries of five 0-100 ratings,
+# three quaternions and two floats. The PS2 compiler aligns the quaternions
+# (and so the block and each entry) to 16 bytes.
+SWING_XBOX, SWING_PS2 = 0x164FC, 0x16550
+SWING_ENTRIES = 6
+SWING_XBOX_ENTRY, SWING_PS2_ENTRY = 0x4C, 0x60
+SWING_XBOX_FIRST, SWING_PS2_FIRST = 0x08, 0x10
+SWING_PARTS = [   # (Xbox entry offset, PS2 entry offset, size)
+    (0x00, 0x00, 0x14),   # ratings
+    (0x14, 0x20, 0x30),   # three quaternions
+    (0x44, 0x50, 0x08),   # two floats
+]
+# Suspended rounds: five blocks of the live round state (0x334CD0), one per
+# game mode. The title writes the golfer's name into each (at +0x32) when
+# the profile is made; an empty block with the name is "no round".
+ROUND_BLOCKS = [0x0708 + i * 0xFC0 for i in range(5)]
+ROUND_NAME = 0x32
+
+# The nine unlock tables the title's lookup (sub_00050920) reads, Xbox
+# offsets: (label, offset, stride, count); an entry's first byte is set
+# when it is unlocked.
+UNLOCKS = [
+    ('tournament trophies', 0x01B8, 8, 35),
+    ('table 1', 0x02D0, 4, 12),
+    ('table 2', 0x0300, 4, 7),
+    ('table 5', 0x031C, 4, 113),
+    ('legend tour', 0x04E0, 6, 36),
+    ('trophy balls', 0x05B8, 4, 23),
+    ('table 7', 0x0614, 4, 61),
+]
 
 
 # --- PS2 containers ---------------------------------------------------------------
@@ -359,37 +434,36 @@ def dump_fields(rec, ps2=False, indent='    '):
             print(f'{indent}{off:#07x}  {name:<13} {field(rec, off, kind)}')
 
 
-def find_template(title_dir):
-    """An Xbox profile of the title to build on (the fields the PS2 record
-    does not map come from it)."""
-    if not os.path.isdir(title_dir):
-        return None
-    for d in sorted(os.listdir(title_dir)):
-        sub = os.path.join(title_dir, d)
-        for n in sorted(os.listdir(sub)) if os.path.isdir(sub) else []:
-            f = os.path.join(sub, n)
-            if n.startswith('User ') and os.path.getsize(f) == XBOX_FILE_SIZE:
-                with open(f, 'rb') as fh:
-                    if fh.read(8) == HEADER:
-                        return f
-    return None
-
-
-def ps2_to_xbox(ps2, template):
-    """The template's record with the PS2 record's mapped fields."""
-    rec = bytearray(template)
-    for _name, xoff, poff, kind in FIELDS:
-        if poff is None:
-            continue
-        if kind == 'name':
-            name = ps2[poff:poff + 11].split(b'\0')[0][:10]
-            rec[xoff:xoff + 11] = name.ljust(11, b'\0')
-            for o in NAME_COPIES:
-                rec[o:o + len(name) + 1] = name + b'\0'
-        else:
-            n = {'u8': 1, 'u32': 4, 'u64': 8}[kind]
-            rec[xoff:xoff + n] = ps2[poff:poff + n]
+def ps2_to_xbox(ps2):
+    """The Xbox profile record for a PS2 profile record (see SEGMENTS)."""
+    if len(ps2) < PS2_RECORD_SIZE:
+        raise ValueError(f'PS2 record is {len(ps2):#x} bytes, expected {PS2_RECORD_SIZE:#x}')
+    rec = bytearray(RECORD_SIZE)
+    for xs, xe, ps, kind in SEGMENTS:
+        if kind == 'copy':
+            rec[xs:xe] = ps2[ps:ps + xe - xs]
+        else:   # u8>u32
+            for i in range((xe - xs) // 4):
+                struct.pack_into('<I', rec, xs + i * 4, ps2[ps + i])
+    rec[SWING_XBOX] = ps2[SWING_PS2]
+    rec[SWING_XBOX + 4:SWING_XBOX + 8] = ps2[SWING_PS2 + 4:SWING_PS2 + 8]
+    for k in range(SWING_ENTRIES):
+        xe = SWING_XBOX + SWING_XBOX_FIRST + k * SWING_XBOX_ENTRY
+        pe = SWING_PS2 + SWING_PS2_FIRST + k * SWING_PS2_ENTRY
+        for xo, po, n in SWING_PARTS:
+            rec[xe + xo:xe + xo + n] = ps2[pe + po:pe + po + n]
+    name = ps2[1:12].split(b'\0')[0][:10]
+    for b in ROUND_BLOCKS:
+        rec[b + ROUND_NAME:b + ROUND_NAME + len(name) + 1] = name + b'\0'
     return bytes(rec)
+
+
+def dump_unlocks(rec, indent='    '):
+    parts = []
+    for label, off, stride, count in UNLOCKS:
+        owned = sum(1 for i in range(count) if rec[off + i * stride])
+        parts.append(f'{label} {owned}/{count}')
+    print(f'{indent}unlocked   ' + ', '.join(parts))
 
 
 def _crc_table():
@@ -450,6 +524,7 @@ def inspect(path):
               f'signature {"valid" if ok else "INVALID for this runtime"}')
         print(f'  format bytes {data[-28:-24].hex(" ")}')
         dump_fields(data[8:8 + RECORD_SIZE])
+        dump_unlocks(data[8:8 + RECORD_SIZE])
         return 0
     files = read_ps2(path)
     print(f'PS2 save: {len(files)} file(s)')
@@ -458,6 +533,15 @@ def inspect(path):
         print(f'  {n:<20} {len(b):7d} bytes' + (f'  profile at {", ".join(hex(h) for h in hits)}' if hits else ''))
         if hits:
             dump_fields(b[hits[0]:], True, '      ')
+            if len(b) - hits[0] >= PS2_RECORD_SIZE:
+                rec = ps2_to_xbox(b[hits[0]:])
+                print('      as Xbox:')
+                dump_fields(rec, False, '      ')
+                dump_unlocks(rec, '      ')
+                busy = [i for i in range(5) if any(b[hits[0] + 0x718 + i * 0xFE0 + 0x40:
+                                                     hits[0] + 0x718 + (i + 1) * 0xFE0])]
+                if busy:
+                    print(f'      suspended rounds in game mode block(s) {busy} are not carried over')
     return 0
 
 
@@ -469,7 +553,6 @@ def main():
     ap.add_argument('--user', help='PS2 file holding the profile (default: the first with a record)')
     ap.add_argument('--record-offset', type=lambda s: int(s, 0), help='record offset in that file')
     ap.add_argument('--saves', default='saves', help='runtime save folder (default ./saves)')
-    ap.add_argument('--template', help='Xbox "User N" to build on (default: the first profile under --saves)')
     ap.add_argument('--force', action='store_true', help='replace an existing "User N" (the old file moves to <saves>/import_backup/)')
     a = ap.parse_args()
 
@@ -492,15 +575,10 @@ def main():
         sys.exit('no profile record found; run with --inspect, then pass --user / --record-offset')
     name = f'User {a.slot}'
     title_dir = os.path.join(a.saves, 'UDATA', TITLE_ID)
-    tpl = a.template or find_template(title_dir)
-    if not tpl:
-        sys.exit('no Xbox profile to build on: create one in the game first (or pass --template)')
-    with open(tpl, 'rb') as f:
-        tdata = f.read()
-    if len(tdata) != XBOX_FILE_SIZE or tdata[:8] != HEADER:
-        sys.exit(f'{tpl} is not a TW2005 Xbox profile')
-    rec = ps2_to_xbox(files[pick][off:], tdata[8:8 + RECORD_SIZE])
-    print(f'building on {tpl}')
+    try:
+        rec = ps2_to_xbox(files[pick][off:])
+    except ValueError as e:
+        sys.exit(f'{pick} @ {off:#x}: {e}')
     folder = find_save_dir(title_dir, name)
     target = os.path.join(folder, name) if folder else None
     if target and os.path.exists(target):
