@@ -27,6 +27,11 @@ void (*g_xbox_path_hook)(const char *xbox_path) = NULL;
 BOOL (*g_xbox_path_redirect)(const char *xbox_path, const char *rel,
                              xbox_host_char *host_path_buf, DWORD buf_size) = NULL;
 
+/* A project may set this to list a second directory after an enumerated one
+ * (kernel_file.c NtQueryDirectoryFile). NULL by default. */
+BOOL (*g_xbox_dir_overlay)(const xbox_host_char *host_dir, xbox_host_char *overlay_buf,
+                           DWORD buf_size) = NULL;
+
 /*
  * Helper: check if an ANSI string starts with a prefix (case-insensitive).
  * Returns the number of chars consumed from the prefix, or 0 if no match.

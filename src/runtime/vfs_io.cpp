@@ -13,9 +13,9 @@
 // course or golfer file, EA Sports Trax audio). Paths match case-insensitively;
 // the folder is indexed once at boot, so files added while the game runs are
 // picked up on the next launch. ./mods/textures/ holds texture replacements
-// (tex_replace.cpp) and is not part of the disc overlay. A directory listing
-// of D:\ still shows the disc's files only: an override replaces a file the
-// title opens by name.
+// (tex_replace.cpp) and is not part of the disc overlay. Files and folders
+// the disc does not have are added: a directory listing of D:\<dir> shows the
+// disc's entries, then the mod folder's that the disc lacks.
 
 #include <cctype>
 #include <cstdint>
@@ -45,6 +45,7 @@ extern void (*g_xbox_read_hook)(const char *host_path, unsigned long long offset
                                 unsigned long length);
 extern int (*g_xbox_path_redirect)(const char *xbox_path, const char *rel, host_char *host_path_buf,
                                    host_dword buf_size);
+extern int (*g_xbox_dir_overlay)(const host_char *host_dir, host_char *overlay_buf, host_dword buf_size);
 }
 
 namespace {
@@ -52,8 +53,32 @@ void (*g_prev_path_hook)(const char *) = nullptr;
 std::mutex g_mu;
 std::unordered_set<std::string> g_seen;
 
-// Lower-cased '/'-separated path below ./mods/ -> host file.
+// Lower-cased '/'-separated path below ./mods/ -> host file / directory.
 std::unordered_map<std::string, fs::path> g_mods;
+std::unordered_map<std::string, fs::path> g_mod_dirs;
+std::string g_game_root;   // lower-cased generic path of game_data
+fs::path g_mods_root;
+
+std::string lower_generic(const fs::path &p) {
+    std::string s = p.lexically_normal().generic_string();
+    for (char &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+
+template <class S> int copy_out(const S &s, host_char *buf, host_dword size) {
+    if (s.size() + 1 > size) return 0;
+    for (size_t i = 0; i <= s.size(); ++i) buf[i] = s.c_str()[i];
+    return 1;
+}
+
+int copy_path(const fs::path &p, host_char *buf, host_dword size) {
+#if defined(_WIN32)
+    return copy_out(p.wstring(), buf, size);
+#else
+    return copy_out(p.string(), buf, size);
+#endif
+}
 
 std::string mod_key(const char *rel) {
     std::string k;
@@ -67,18 +92,39 @@ std::string mod_key(const char *rel) {
 
 int mods_redirect(const char *xbox_path, const char *rel, host_char *buf, host_dword size) {
     if (!rel || !buf || !size) return 0;
-    const auto it = g_mods.find(mod_key(rel));
-    if (it == g_mods.end()) return 0;
-#if defined(_WIN32)
-    const std::wstring s = it->second.wstring();
-#else
-    const std::string s = it->second.string();
-#endif
-    if (s.size() + 1 > size) return 0;
-    for (size_t i = 0; i <= s.size(); ++i) buf[i] = s.c_str()[i];
+    const std::string key = mod_key(rel);
+    auto it = g_mods.find(key);
+    if (it == g_mods.end()) {
+        // A directory only the mod folder has (a new course or golfer set).
+        it = g_mod_dirs.find(key);
+        std::error_code ec;
+        if (it == g_mod_dirs.end() || fs::exists(fs::path(buf), ec)) return 0;
+    }
+    if (!copy_path(it->second, buf, size)) return 0;
     std::lock_guard lk(g_mu);
     if (g_seen.insert("mod:" + it->first).second)
         std::fprintf(stderr, "[MODS] %s -> %s\n", xbox_path ? xbox_path : rel, it->second.string().c_str());
+    return 1;
+}
+
+// A game_data directory being listed: list the matching mod directory after
+// it, so files only the mod folder has show up in the title's searches.
+int mods_dir_overlay(const host_char *host_dir, host_char *buf, host_dword size) {
+    if (!host_dir || !buf || !size) return 0;
+    const std::string dir = lower_generic(fs::path(host_dir));
+    if (dir.compare(0, g_game_root.size(), g_game_root) != 0) return 0;
+    if (dir.size() > g_game_root.size() && dir[g_game_root.size()] != '/') return 0;
+    const std::string key = mod_key(dir.c_str() + g_game_root.size());
+    const fs::path *overlay = &g_mods_root;
+    if (!key.empty()) {
+        const auto it = g_mod_dirs.find(key);
+        if (it == g_mod_dirs.end()) return 0;
+        overlay = &it->second;
+    }
+    if (!copy_path(*overlay, buf, size)) return 0;
+    std::lock_guard lk(g_mu);
+    if (g_seen.insert("dir:" + key).second)
+        std::fprintf(stderr, "[MODS] listing D:\\%s also lists %s\n", key.c_str(), overlay->string().c_str());
     return 1;
 }
 
@@ -106,7 +152,7 @@ void read_log_hook(const char *host_path, unsigned long long offset, unsigned lo
 }
 }  // namespace
 
-extern "C" void tw_vfs_init(const char *mods_dir) {
+extern "C" void tw_vfs_init(const char *game_dir, const char *mods_dir) {
     if (env_on("TW05_READ_LOG")) g_xbox_read_hook = read_log_hook;
     if (env_on("TW05_PATH_LOG")) {
         g_prev_path_hook = g_xbox_path_hook;
@@ -115,15 +161,29 @@ extern "C" void tw_vfs_init(const char *mods_dir) {
     std::error_code ec;
     const fs::path mods = fs::absolute(mods_dir, ec);
     if (!fs::is_directory(mods, ec)) return;
+    fs::path game = fs::weakly_canonical(fs::absolute(game_dir, ec), ec);
+    size_t added = 0;
     for (fs::recursive_directory_iterator it(mods, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
         const fs::path rel = it->path().lexically_relative(mods);
-        if (it.depth() == 0 && it->is_directory(ec) && mod_key(rel.string().c_str()) == "textures") {
+        const std::string key = mod_key(rel.generic_string().c_str());
+        if (it.depth() == 0 && it->is_directory(ec) && key == "textures") {
             it.disable_recursion_pending();
             continue;
         }
-        if (it->is_regular_file(ec)) g_mods[mod_key(rel.generic_string().c_str())] = it->path();
+        std::error_code e2;
+        if (it->is_directory(ec)) {
+            g_mod_dirs[key] = it->path();
+        } else if (it->is_regular_file(ec)) {
+            g_mods[key] = it->path();
+            added += !fs::exists(game / rel, e2);
+        }
     }
-    std::printf("[BOOT] mods: %zu loose file(s) override game_data from %s\n", g_mods.size(), mods.string().c_str());
-    if (!g_mods.empty()) g_xbox_path_redirect = mods_redirect;
+    std::printf("[BOOT] mods: %zu loose file(s) (%zu new) layered over game_data from %s\n", g_mods.size(), added,
+                mods.string().c_str());
+    if (g_mods.empty()) return;
+    g_game_root = lower_generic(game);
+    g_mods_root = mods;
+    g_xbox_path_redirect = mods_redirect;
+    g_xbox_dir_overlay = mods_dir_overlay;
 }

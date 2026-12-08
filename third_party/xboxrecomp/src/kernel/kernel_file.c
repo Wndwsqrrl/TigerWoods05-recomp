@@ -859,7 +859,58 @@ typedef struct {
     HANDLE find_handle;
     BOOL   first_done;
     WIN32_FIND_DATAW find_data;
+    BOOL   in_overlay;                 /* listing g_xbox_dir_overlay's directory */
+    WCHAR  base_dir[MAX_PATH];         /* the enumerated directory */
+    WCHAR  overlay_search[MAX_PATH];   /* overlay dir + pattern, or empty */
 } DIR_CONTEXT;
+
+/* Whether the current entry is one FATX would not list: a host dot
+ * directory, or an overlay entry the base directory already listed. */
+static BOOL dir_entry_hidden(DIR_CONTEXT *ctx)
+{
+    const WCHAR *n = ctx->find_data.cFileName;
+    if (!wcscmp(n, L".") || !wcscmp(n, L".."))
+        return TRUE;
+    if (ctx->in_overlay) {
+        WCHAR p[MAX_PATH];
+        swprintf_s(p, MAX_PATH, L"%s\\%s", ctx->base_dir, n);
+        return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+    }
+    return FALSE;
+}
+
+/* Moves from the base directory's entries to the overlay's. */
+static BOOL dir_enter_overlay(DIR_CONTEXT *ctx)
+{
+    if (ctx->in_overlay || !ctx->overlay_search[0])
+        return FALSE;
+    if (ctx->find_handle && ctx->find_handle != INVALID_HANDLE_VALUE)
+        FindClose(ctx->find_handle);
+    ctx->in_overlay = TRUE;
+    ctx->find_handle = FindFirstFileW(ctx->overlay_search, &ctx->find_data);
+    if (ctx->find_handle == INVALID_HANDLE_VALUE) {
+        ctx->find_handle = NULL;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Next listed entry into find_data; FALSE (handle closed) at the end. */
+static BOOL dir_advance(DIR_CONTEXT *ctx, BOOL have_current)
+{
+    for (;;) {
+        if (have_current && !dir_entry_hidden(ctx))
+            return TRUE;
+        have_current = ctx->find_handle && FindNextFileW(ctx->find_handle, &ctx->find_data);
+        if (!have_current && !(have_current = dir_enter_overlay(ctx))) {
+            if (ctx->find_handle && ctx->find_handle != INVALID_HANDLE_VALUE)
+                FindClose(ctx->find_handle);
+            ctx->find_handle = NULL;
+            ctx->file_handle = NULL;
+            return FALSE;
+        }
+    }
+}
 
 static DIR_CONTEXT s_dir_contexts[MAX_DIR_CONTEXTS];
 static CRITICAL_SECTION s_dir_cs;
@@ -946,44 +997,38 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
             return STATUS_UNSUCCESSFUL;
         }
         WCHAR* clean_path = dir_path;
+        WCHAR pattern_wide[MAX_PATH] = L"*";
+        WCHAR overlay_dir[MAX_PATH];
         if (wcsncmp(clean_path, L"\\\\?\\", 4) == 0)
             clean_path += 4;
         if (FileName && FileName->Buffer) {
-            WCHAR pattern_wide[MAX_PATH];
-            MultiByteToWideChar(CP_ACP, 0, FileName->Buffer, FileName->Length,
-                                pattern_wide, MAX_PATH);
-            pattern_wide[FileName->Length] = L'\0';
-            swprintf_s(search_path, MAX_PATH, L"%s\\%s", clean_path, pattern_wide);
-        } else {
-            swprintf_s(search_path, MAX_PATH, L"%s\\*", clean_path);
+            int n = MultiByteToWideChar(CP_ACP, 0, FileName->Buffer, FileName->Length,
+                                        pattern_wide, MAX_PATH - 1);
+            pattern_wide[n > 0 ? n : 0] = L'\0';
         }
+        swprintf_s(search_path, MAX_PATH, L"%s\\%s", clean_path, pattern_wide);
+        wcscpy_s(ctx->base_dir, MAX_PATH, clean_path);
+        ctx->in_overlay = FALSE;
+        ctx->overlay_search[0] = L'\0';
+        if (g_xbox_dir_overlay && g_xbox_dir_overlay(clean_path, overlay_dir, MAX_PATH) &&
+            _wcsicmp(overlay_dir, clean_path) != 0)
+            swprintf_s(ctx->overlay_search, MAX_PATH, L"%s\\%s", overlay_dir, pattern_wide);
         ctx->find_handle = FindFirstFileW(search_path, &ctx->find_data);
-        if (ctx->find_handle == INVALID_HANDLE_VALUE) {
+        BOOL have = ctx->find_handle != INVALID_HANDLE_VALUE;
+        if (!have) {
             ctx->find_handle = NULL;
+            have = dir_enter_overlay(ctx);
+        }
+        if (!have || !dir_advance(ctx, TRUE)) {
+            ctx->find_handle = NULL;
+            ctx->file_handle = NULL;
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;
             return STATUS_NO_MORE_FILES;
         }
         ctx->first_done = TRUE;
-    } else {
-        if (!FindNextFileW(ctx->find_handle, &ctx->find_data)) {
-            FindClose(ctx->find_handle);
-            ctx->find_handle = NULL;
-            ctx->file_handle = NULL;
-            IoStatusBlock->Status = STATUS_NO_MORE_FILES;
-            return STATUS_NO_MORE_FILES;
-        }
-    }
-
-    /* FATX enumeration never exposes the host's dot directories. */
-    while (!wcscmp(ctx->find_data.cFileName, L".") ||
-           !wcscmp(ctx->find_data.cFileName, L"..")) {
-        if (!FindNextFileW(ctx->find_handle, &ctx->find_data)) {
-            FindClose(ctx->find_handle);
-            ctx->find_handle = NULL;
-            ctx->file_handle = NULL;
-            IoStatusBlock->Status = STATUS_NO_MORE_FILES;
-            return STATUS_NO_MORE_FILES;
-        }
+    } else if (!dir_advance(ctx, FALSE)) {
+        IoStatusBlock->Status = STATUS_NO_MORE_FILES;
+        return STATUS_NO_MORE_FILES;
     }
 
     entry = (PXBOX_FILE_DIRECTORY_INFORMATION)FileInformation;
@@ -1788,6 +1833,9 @@ typedef struct {
     HANDLE handle;
     DIR*   dir;
     char   pattern[64];
+    BOOL   in_overlay;              /* listing g_xbox_dir_overlay's directory */
+    char   base_dir[MAX_PATH];      /* the enumerated directory */
+    char   overlay_dir[MAX_PATH];   /* or empty */
 } DIR_CONTEXT;
 
 static DIR_CONTEXT s_dir_contexts[MAX_DIR_CONTEXTS];
@@ -1848,7 +1896,18 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
         if (ctx->dir) { closedir(ctx->dir); ctx->dir = NULL; }
         const char* dpath = w32_handle_path(FileHandle);
         if (!dpath) { LeaveCriticalSection(&s_dir_cs); return STATUS_UNSUCCESSFUL; }
+        snprintf(ctx->base_dir, sizeof(ctx->base_dir), "%s", dpath);
+        ctx->in_overlay = FALSE;
+        ctx->overlay_dir[0] = '\0';
+        if (g_xbox_dir_overlay &&
+            g_xbox_dir_overlay(dpath, ctx->overlay_dir, sizeof(ctx->overlay_dir)) &&
+            strcmp(ctx->overlay_dir, dpath) == 0)
+            ctx->overlay_dir[0] = '\0';
         ctx->dir = opendir(dpath);
+        if (!ctx->dir && ctx->overlay_dir[0]) {
+            ctx->in_overlay = TRUE;
+            ctx->dir = opendir(ctx->overlay_dir);
+        }
         if (!ctx->dir) {
             LeaveCriticalSection(&s_dir_cs);
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;
@@ -1866,10 +1925,19 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
 
     /* Advance to the next entry matching the search pattern. */
     struct dirent* de;
-    const char* dpath = w32_handle_path(FileHandle);
+    const char* dpath;
     struct stat st;
     for (;;) {
         de = readdir(ctx->dir);
+        if (!de && !ctx->in_overlay && ctx->overlay_dir[0]) {
+            DIR *o = opendir(ctx->overlay_dir);
+            if (o) {
+                closedir(ctx->dir);
+                ctx->dir = o;
+                ctx->in_overlay = TRUE;
+                continue;
+            }
+        }
         if (!de) {
             closedir(ctx->dir);
             ctx->dir = NULL;
@@ -1880,9 +1948,17 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
         }
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
             continue;
-        if (fnmatch(ctx->pattern, de->d_name, FNM_CASEFOLD) == 0)
-            break;
+        if (fnmatch(ctx->pattern, de->d_name, FNM_CASEFOLD) != 0)
+            continue;
+        if (ctx->in_overlay) {   /* the base directory already listed it */
+            char b[MAX_PATH];
+            snprintf(b, sizeof(b), "%s/%s", ctx->base_dir, de->d_name);
+            if (stat(b, &st) == 0)
+                continue;
+        }
+        break;
     }
+    dpath = ctx->in_overlay ? ctx->overlay_dir : ctx->base_dir;
 
     char full[MAX_PATH];
     snprintf(full, sizeof(full), "%s/%s", dpath ? dpath : ".", de->d_name);

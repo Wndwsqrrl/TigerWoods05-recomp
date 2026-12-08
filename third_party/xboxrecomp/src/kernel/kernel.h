@@ -579,6 +579,15 @@ extern void (*g_xbox_path_hook)(const char *xbox_path);
 extern BOOL (*g_xbox_path_redirect)(const char *xbox_path, const char *rel,
                                     xbox_host_char *host_path_buf, DWORD buf_size);
 
+/* Optional: NtQueryDirectoryFile asks this for a second host directory to
+ * list after the one being enumerated (a mod folder layered over the game
+ * dir). host_dir is the enumerated directory's host path; the hook writes the
+ * overlay's into overlay_buf and returns TRUE if there is one. Overlay
+ * entries whose names the first directory already listed are skipped (case
+ * insensitive). NULL by default. */
+extern BOOL (*g_xbox_dir_overlay)(const xbox_host_char *host_dir, xbox_host_char *overlay_buf,
+                                  DWORD buf_size);
+
 /* Optional: called after each successful NtReadFile with the host path of
  * the file (UTF-8 where available), the byte offset read from and the byte
  * count returned. For tracing which assets a title loads. NULL by default. */

@@ -419,3 +419,9 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     at PUT, in the main ring): its abort paths kept the CALL open, so every
     later flip read as inside a call and was never held, and the next CALL
     was refused as nested.
+  src/kernel/kernel.h, kernel_path.c, kernel_file.c (MIT): optional
+    g_xbox_dir_overlay hook (NULL by default). NtQueryDirectoryFile asks it
+    for a second host directory and, after the enumerated directory's own
+    entries, lists that directory's entries whose names the first does not
+    have (case insensitive), on Windows and POSIX. Used to layer a mods/
+    folder over game_data in the title's directory searches.
