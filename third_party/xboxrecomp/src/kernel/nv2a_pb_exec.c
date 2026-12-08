@@ -2268,31 +2268,39 @@ static Nv2aVertex *backend_slot(void)
 
 static float fog_factor(float d);
 
+/* Texture coordinate scales of stages 0-3 (texels for a swizzled or
+ * compressed texture, 1 otherwise), for backend_from_xf. The texture state
+ * cannot change inside a batch, so raster_batch_program sets them once per
+ * batch rather than every vertex asking the format tables four times. */
+static float s_bx_scale[4][2];
+
+static void backend_xf_scales(void)
+{
+    int st;
+    for (st = 0; st < 4; st++) {
+        const Texture *t = &s_gpu.texs[st];
+        const int sized = tex_size_from_format(t->color);
+        s_bx_scale[st][0] = sized ? (float)t->width : 1.0f;
+        s_bx_scale[st][1] = sized ? (float)t->height : 1.0f;
+    }
+}
+
 static void backend_from_xf(const Nv2aVshOutput *v, Nv2aVertex *o)
 {
-    float su = 1.0f, sv = 1.0f;
+    int st;
 
-    if (tex_size_from_format(s_gpu.texs[0].color)) {
-        su = (float)s_gpu.texs[0].width;
-        sv = (float)s_gpu.texs[0].height;
-    }
     o->x = v->pos[0];
     o->y = v->pos[1];
     o->z = v->pos[2];
     o->rhw = 1.0f / v->pos[3];
     o->diffuse = pack_color(v->d0);
-    o->u = v->tex[0][0] * su;
-    o->v = v->tex[0][1] * sv;
+    o->u = v->tex[0][0] * s_bx_scale[0][0];
+    o->v = v->tex[0][1] * s_bx_scale[0][1];
     o->specular = pack_color(v->d1);
     o->fog = fog_factor(v->fog[0]);
-    {
-        int st;
-        for (st = 1; st < 4; st++) {
-            const Texture *t = &s_gpu.texs[st];
-            const int sized = tex_size_from_format(t->color);
-            o->tc[st - 1][0] = v->tex[st][0] * (sized ? (float)t->width : 1.0f);
-            o->tc[st - 1][1] = v->tex[st][1] * (sized ? (float)t->height : 1.0f);
-        }
+    for (st = 1; st < 4; st++) {
+        o->tc[st - 1][0] = v->tex[st][0] * s_bx_scale[st][0];
+        o->tc[st - 1][1] = v->tex[st][1] * s_bx_scale[st][1];
     }
 }
 
@@ -3476,6 +3484,28 @@ static void raster_xf_clipped(const Nv2aVshOutput *a, const Nv2aVshOutput *b,
     planes = near_z && !(a->pos[3] == 1.0f && b->pos[3] == 1.0f && c->pos[3] == 1.0f)
            ? 2 : 1;
     in[0] = a; in[1] = b; in[2] = c;
+    /* The common case first, without copying the vertices: every distance
+     * finite and inside. The same arithmetic as xf_clip_dist on the scaled
+     * copy (z * w against the near plane's offset * w). */
+    for (i = 0; i < 3; i++) {
+        const float w = in[i]->pos[3];
+        float d0 = w - NV_CLIP_W, d1;
+        if (d0 != d0 || d0 - d0 != 0.0f)
+            return;
+        if (d0 < 0.0f)
+            break;
+        if (planes > 1) {
+            d1 = in[i]->pos[2] * w - s_xf_o[2] * w;
+            if (d1 != d1 || d1 - d1 != 0.0f)
+                return;
+            if (d1 < 0.0f)
+                break;
+        }
+    }
+    if (i == 3) {
+        raster_xf_triangle(a, b, c);
+        return;
+    }
     for (i = 0; i < 3; i++) {
         p0[i] = *in[i];
         for (j = 0; j < 3; j++)
@@ -3579,14 +3609,37 @@ static uint64_t s_xf_ns;
 static uint32_t *s_xf_alias, *s_xf_uniq, s_xf_nuniq;
 #define NV_XF_MT_MIN 256      /* fewer unique vertices: not worth waking the pool */
 
-/* Pool share k of n: the unique vertices after the first (run already). */
+/* Pool work: the unique vertices after the first (run already), taken in
+ * chunks from a shared counter rather than split evenly. Phones mix fast and
+ * slow cores; with even shares every batch waited for the share that landed
+ * on a little core. */
+#define NV_XF_CHUNK 64
+static volatile LONG s_xf_next_chunk;
+
+static LONG xf_take_chunk(void)
+{
+#if defined(_MSC_VER)
+    return InterlockedIncrement(&s_xf_next_chunk) - 1;
+#else
+    return __atomic_fetch_add(&s_xf_next_chunk, 1, __ATOMIC_RELAXED);
+#endif
+}
+
 static void xf_transform_share(int k, int n)
 {
-    uint32_t todo = s_xf_nuniq - 1;
-    uint32_t u = 1 + (uint32_t)((uint64_t)todo * k / n);
-    uint32_t end = 1 + (uint32_t)((uint64_t)todo * (k + 1) / n);
-    for (; u < end; u++)
-        transform_vertex(s_gpu.idx[s_xf_uniq[u]], &s_xf[s_xf_uniq[u]]);
+    const uint32_t todo = s_xf_nuniq - 1;
+    (void)k; (void)n;
+    for (;;) {
+        const uint32_t c = (uint32_t)xf_take_chunk();
+        uint32_t u = 1 + c * NV_XF_CHUNK, end;
+        if (c * NV_XF_CHUNK >= todo)
+            break;
+        end = u + NV_XF_CHUNK;
+        if (end > 1 + todo)
+            end = 1 + todo;
+        for (; u < end; u++)
+            transform_vertex(s_gpu.idx[s_xf_uniq[u]], &s_xf[s_xf_uniq[u]]);
+    }
 }
 
 /* A back end with draw_program runs vertex programs itself: hand it the
@@ -3829,21 +3882,27 @@ static void raster_batch_program(void)
          * one is loaded at all. */
         if (!n || !transform_vertex(s_gpu.idx[0], &s_xf[0]))
             return;                                    /* no program loaded */
-        if (dedupe && !no_threads && nu >= NV_XF_MT_MIN && batch_uses_program()
-            && nv2a_vsh_thread_safe()) {
+        /* Fixed-function vertices (ffp_vertex, lit_color) only read state,
+         * so they run on the pool too; programs when the interpreter allows. */
+        if (dedupe && !no_threads && nu >= NV_XF_MT_MIN
+            && (!batch_uses_program() || nv2a_vsh_thread_safe())) {
             s_xf_nuniq = nu;
+            s_xf_next_chunk = 0;
             pool_run(xf_transform_share);
         } else {
             uint32_t u;
             for (u = 1; u < nu; u++)
                 transform_vertex(s_gpu.idx[s_xf_uniq[u]], &s_xf[s_xf_uniq[u]]);
         }
-        for (i = 0; i < n; i++)
+        /* Triangles read each vertex through s_xf_alias (XV below); only the
+         * first three are filled in place, for the traces that print them. */
+        for (i = 0; i < n && i < 3; i++)
             if (s_xf_alias[i] != i)
                 s_xf[i] = s_xf[s_xf_alias[i]];
         s_xf_ns += xbox_HostNowNs() - t0;
     }
     xf_set_viewport();
+    backend_xf_scales();
     {
         const VertexAttr *tc = texcoord_attr();
         s_xf_no_tex = !batch_uses_program() && !(tc->offset && tc->stride);
@@ -3943,36 +4002,38 @@ static void raster_batch_program(void)
 
     uint32_t drop_snap = s_gpu.xf_drawn + s_gpu.xf_degenerate
                        + s_gpu.xf_offscreen + s_gpu.tris_behind;
+#define XV(x) (&s_xf[s_xf_alias[x]])
     switch (s_gpu.prim) {
     case NV_PRIM_TRIANGLES:
         for (i = 0; i + 2 < n; i += 3)
-            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
+            raster_xf_clipped(XV(i), XV(i+1), XV(i+2));
         break;
     case NV_PRIM_TRIANGLE_STRIP:
         for (i = 0; i + 2 < n; i++) {
             if ((i & 1) && strip_alt_winding())
-                raster_xf_clipped(&s_xf[i+1], &s_xf[i], &s_xf[i+2]);
+                raster_xf_clipped(XV(i+1), XV(i), XV(i+2));
             else
-                raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
+                raster_xf_clipped(XV(i), XV(i+1), XV(i+2));
         }
         break;
     case NV_PRIM_TRIANGLE_FAN:
     case NV_PRIM_POLYGON:
         for (i = 1; i + 1 < n; i++)
-            raster_xf_clipped(&s_xf[0], &s_xf[i], &s_xf[i+1]);
+            raster_xf_clipped(XV(0), XV(i), XV(i+1));
         break;
     case NV_PRIM_QUADS:
         for (i = 0; i + 3 < n; i += 4) {
-            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
-            raster_xf_clipped(&s_xf[i], &s_xf[i+2], &s_xf[i+3]);
+            raster_xf_clipped(XV(i), XV(i+1), XV(i+2));
+            raster_xf_clipped(XV(i), XV(i+2), XV(i+3));
         }
         break;
     case NV_PRIM_QUAD_STRIP:
         for (i = 0; i + 3 < n; i += 2) {
-            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+3]);
-            raster_xf_clipped(&s_xf[i], &s_xf[i+3], &s_xf[i+2]);
+            raster_xf_clipped(XV(i), XV(i+1), XV(i+3));
+            raster_xf_clipped(XV(i), XV(i+3), XV(i+2));
         }
         break;
+#undef XV
     default:
         break;
     }

@@ -430,3 +430,13 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     stack for exe RVAs) is built on Windows only; elsewhere the monitor
     reports the guest frame alone. The unguarded Win32 calls broke the
     Android (arm64) build.
+  src/kernel/nv2a_pb_exec.c (MIT): the executor's CPU vertex path is
+    cheaper per triangle. raster_xf_clipped tests the near planes on the
+    vertices in place and copies them only when a triangle is clipped;
+    triangles read deduplicated vertices through s_xf_alias instead of
+    copying each repeat; backend_from_xf takes the four stages' texture
+    scales from a per-batch table (backend_xf_scales) rather than asking the
+    format tables per vertex. Fixed-function vertices (ffp_vertex, read-only)
+    run on the raster pool as programs do, and the pool takes vertices in
+    64-vertex chunks from a shared counter instead of even shares, so a
+    share on a phone's little core no longer holds up every batch.
