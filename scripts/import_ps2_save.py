@@ -4,10 +4,11 @@
     python scripts/import_ps2_save.py <save> [--slot N] [--saves saves]
     python scripts/import_ps2_save.py <save-or-xbox-file> --inspect
 
-<save> is a PS2 memory card export of the game's save folder (BASLUS-21002):
-an EMS .psu, an Action Replay .max, or the raw folder (or one USER file from
-it). CodeBreaker .cbs exports are encrypted with CodeBreaker's own key, which
-is not included; convert them to .psu first (mymc, PS2 Save Builder).
+<save> is a whole PS2 memory card image (.ps2 / .mcd, PCSX2 or a raw dump,
+with or without ECC) holding the game's BASLUS-21002 folder, or an export of
+that folder: an EMS .psu, an Action Replay .max, or the raw folder (or its
+BASLUS-21002 file). CodeBreaker .cbs exports are encrypted with
+CodeBreaker's own key, which is not included; convert them to .psu first.
 
 The Xbox profile ("User N", saves/UDATA/45410054/<folder>/) is
 
@@ -22,18 +23,15 @@ The Xbox profile ("User N", saves/UDATA/45410054/<folder>/) is
                 XboxSignatureKey (16 zero bytes in this runtime; saves made
                 on a console are re-signed at boot, RECOMP_BYPASS_HMAC)
 
-Fields of the record confirmed so far (offsets into the record):
-
-    0x0000  u8      profile in use (1)
-    0x0001  char[]  golfer name, up to 10 characters
-    0x011C  u32     money
-    0x0124  u32     money (second copy; kept equal)
-    0x16700 u64     time stamp (title's clock at creation)
-
-The PS2 build serialises the same record. Its USER file layout has not been
-checked against a real PS2 save yet: --inspect lists where the record is
-found (or why not) before anything is written, and --record-offset picks it
-by hand.
+The PS2 save file (BASLUS-21002/BASLUS-21002, 404768 bytes) holds the
+title's settings and leaderboards, then a run of 0x33 fill, then the
+profile record (0x8D10 in a retail save). That record follows the Xbox
+layout at the start, sits 4 bytes earlier from the money fields on, and
+0x48 bytes later again by 0x5D00; the fields in between (appearance,
+attributes, attire, trophies, tour progress) are not mapped yet. FIELDS
+lists what is carried over. The rest of the Xbox profile comes from an
+existing Xbox profile (--template; the first "User N" under --saves by
+default), so a profile has to exist in the game first.
 """
 
 import argparse
@@ -52,13 +50,22 @@ SIG_KEY = bytes(16)          # this runtime's XboxSignatureKey
 XBOX_FILE_SIZE = len(HEADER) + RECORD_SIZE + len(VERSION) + 4 + 20
 PS2_FOLDERS = ('BASLUS-21002', 'BU_BASLUS-21002')
 
-FIELDS = [   # (name, offset, kind)
-    ('in use', 0x0000, 'u8'),
-    ('name', 0x0001, 'name'),
-    ('money', 0x011C, 'u32'),
-    ('money (copy)', 0x0124, 'u32'),
-    ('time stamp', 0x16700, 'u64'),
+# (name, Xbox record offset, PS2 record offset, kind). The PS2 build's
+# record is laid out like the Xbox one at the start, 4 bytes shorter from the
+# money fields on, and longer again further in; only fields whose PS2 offset
+# is known are carried over.
+FIELDS = [
+    ('in use', 0x0000, 0x0000, 'u8'),
+    ('name', 0x0001, 0x0001, 'name'),
+    ('earnings', 0x011C, 0x0118, 'u32'),     # career total
+    ('money', 0x0124, 0x0120, 'u32'),        # spendable; the HUD's figure
+    ('time stamp', 0x16700, None, 'u64'),
 ]
+PS2_HEAD = 0x200             # bytes of the PS2 record the mapped fields need
+# The golfer's name is kept again in each of the profile's five golfer
+# blocks (0xFC0 apart on Xbox, 0xFE0 on PS2) and once after them; the HUD's
+# player label reads these. Written C-string style, as the title does.
+NAME_COPIES = [0x073A + i * 0xFC0 for i in range(5)] + [0x59CA]
 
 
 # --- PS2 containers ---------------------------------------------------------------
@@ -219,6 +226,67 @@ def read_max(data):
     return files
 
 
+class Ps2Card:
+    """A whole PS2 memory card image (.ps2 / .mcd / .bin, PCSX2 or a raw dump),
+    with or without the 16-byte ECC spare area after each 512-byte page."""
+
+    MAGIC = b'Sony PS2 Memory Card Format '
+
+    def __init__(self, data):
+        if not data.startswith(self.MAGIC):
+            raise ValueError('not a PS2 memory card image')
+        (self.page, ppc, _ppb, _, clusters, self.alloc_off, _aend, self.root,
+         ) = struct.unpack_from('<HHHHIIII', data, 40)
+        self.ifc = [c for c in struct.unpack_from('<32I', data, 80) if c]
+        self.data = data
+        self.raw_page = self.page + (16 if len(data) >= clusters * ppc * (self.page + 16) else 0)
+        self.ppc = ppc
+        self.csize = self.page * ppc
+        self.fat_per_cluster = self.csize // 4
+
+    def cluster(self, n):
+        out = b''
+        for p in range(self.ppc):
+            o = (n * self.ppc + p) * self.raw_page
+            out += self.data[o:o + self.page]
+        return out
+
+    def fat(self, n):
+        per = self.fat_per_cluster
+        ind = struct.unpack_from('<I', self.cluster(self.ifc[n // (per * per)]), (n // per) % per * 4)[0]
+        return struct.unpack_from('<I', self.cluster(ind), n % per * 4)[0]
+
+    def chain(self, first, size):
+        out, c = b'', first
+        while len(out) < size:
+            out += self.cluster(self.alloc_off + c)
+            e = self.fat(c)
+            if e == 0xFFFFFFFF or not e & 0x80000000:
+                break
+            c = e & 0x7FFFFFFF
+        return out[:size]
+
+    def listdir(self, first, count):
+        raw = self.chain(first, count * 512)
+        ents = []
+        for i in range(count):
+            mode, length = struct.unpack_from('<H2xI', raw, i * 512)
+            clus = struct.unpack_from('<I', raw, i * 512 + 0x10)[0]
+            name = raw[i * 512 + 0x40:i * 512 + 0x60].split(b'\0')[0].decode('latin1')
+            if mode & 0x8000 and name not in ('.', '..'):
+                ents.append((name, mode, length, clus))
+        return ents
+
+    def folders(self):
+        root = self.cluster(self.alloc_off + self.root)
+        count = struct.unpack_from('<I', root, 4)[0]
+        return {n: (l, c) for n, m, l, c in self.listdir(self.root, count) if m & 0x20}
+
+    def read_folder(self, name):
+        length, clus = self.folders()[name]
+        return {n: self.chain(c, l) for n, m, l, c in self.listdir(clus, length) if m & 0x10}
+
+
 def read_ps2(path):
     """name -> bytes for the files of the PS2 save folder."""
     if os.path.isdir(path):
@@ -237,26 +305,40 @@ def read_ps2(path):
                          'carry; convert the save to .psu (mymc, PS2 Save Builder) and import that')
     if ext == '.psu':
         return read_psu(data)
+    if data.startswith(Ps2Card.MAGIC):
+        card = Ps2Card(data)
+        have = card.folders()
+        for sub in PS2_FOLDERS:
+            if sub in have:
+                return card.read_folder(sub)
+        tw = [n for n in have if 'BASLUS-2100' in n or 'BASLUS-20757' in n]
+        raise ValueError(f'no {PS2_FOLDERS[0]} save on this card' + (f' (found {", ".join(tw)})' if tw else '')
+                         + f'; folders: {", ".join(sorted(have))}')
     return {os.path.basename(path): data}
 
 
 # --- the profile record -------------------------------------------------------------
 
 def plausible_record(buf, off):
-    if off < 0 or off + RECORD_SIZE > len(buf) or buf[off] != 1:
+    if off < 0 or off + PS2_HEAD > len(buf) or buf[off] != 1:
         return False
     name = buf[off + 1:off + 12].split(b'\0')[0]
     return 0 < len(name) <= 10 and all(0x20 <= c < 0x7F for c in name)
 
 
 def find_record(buf):
-    """Offsets where a profile record plausibly starts, best first."""
-    hits = []
-    if buf[:8] == HEADER and plausible_record(buf, 8):
-        hits.append(8)
-    for off in range(0, min(len(buf) - RECORD_SIZE + 1, 0x4000)):
-        if off not in hits and plausible_record(buf, off):
-            hits.append(off)
+    """Offsets where a PS2 profile record plausibly starts, best first. The
+    PS2 file keeps the title's settings first; the profile follows a run of
+    0x33 fill bytes (0x8D10 in a retail save)."""
+    hits, fill = [], b'\x33' * 16
+    at = buf.find(fill)
+    while at >= 0:
+        end = at
+        while end < len(buf) and buf[end] == 0x33:
+            end += 1
+        if plausible_record(buf, end) and end not in hits:
+            hits.append(end)
+        at = buf.find(fill, end)
     return hits
 
 
@@ -270,9 +352,44 @@ def field(rec, off, kind):
     return repr(rec[off:off + 11].split(b'\0')[0].decode('latin1'))
 
 
-def dump_fields(rec, indent='    '):
-    for name, off, kind in FIELDS:
-        print(f'{indent}{off:#07x}  {name:<13} {field(rec, off, kind)}')
+def dump_fields(rec, ps2=False, indent='    '):
+    for name, xoff, poff, kind in FIELDS:
+        off = poff if ps2 else xoff
+        if off is not None:
+            print(f'{indent}{off:#07x}  {name:<13} {field(rec, off, kind)}')
+
+
+def find_template(title_dir):
+    """An Xbox profile of the title to build on (the fields the PS2 record
+    does not map come from it)."""
+    if not os.path.isdir(title_dir):
+        return None
+    for d in sorted(os.listdir(title_dir)):
+        sub = os.path.join(title_dir, d)
+        for n in sorted(os.listdir(sub)) if os.path.isdir(sub) else []:
+            f = os.path.join(sub, n)
+            if n.startswith('User ') and os.path.getsize(f) == XBOX_FILE_SIZE:
+                with open(f, 'rb') as fh:
+                    if fh.read(8) == HEADER:
+                        return f
+    return None
+
+
+def ps2_to_xbox(ps2, template):
+    """The template's record with the PS2 record's mapped fields."""
+    rec = bytearray(template)
+    for _name, xoff, poff, kind in FIELDS:
+        if poff is None:
+            continue
+        if kind == 'name':
+            name = ps2[poff:poff + 11].split(b'\0')[0][:10]
+            rec[xoff:xoff + 11] = name.ljust(11, b'\0')
+            for o in NAME_COPIES:
+                rec[o:o + len(name) + 1] = name + b'\0'
+        else:
+            n = {'u8': 1, 'u32': 4, 'u64': 8}[kind]
+            rec[xoff:xoff + n] = ps2[poff:poff + n]
+    return bytes(rec)
 
 
 def _crc_table():
@@ -337,10 +454,10 @@ def inspect(path):
     files = read_ps2(path)
     print(f'PS2 save: {len(files)} file(s)')
     for n, b in files.items():
-        hits = find_record(b) if len(b) >= RECORD_SIZE else []
-        print(f'  {n:<20} {len(b):7d} bytes' + (f'  record at {", ".join(hex(h) for h in hits)}' if hits else ''))
+        hits = find_record(b)
+        print(f'  {n:<20} {len(b):7d} bytes' + (f'  profile at {", ".join(hex(h) for h in hits)}' if hits else ''))
         if hits:
-            dump_fields(b[hits[0]:hits[0] + RECORD_SIZE], '      ')
+            dump_fields(b[hits[0]:], True, '      ')
     return 0
 
 
@@ -352,6 +469,7 @@ def main():
     ap.add_argument('--user', help='PS2 file holding the profile (default: the first with a record)')
     ap.add_argument('--record-offset', type=lambda s: int(s, 0), help='record offset in that file')
     ap.add_argument('--saves', default='saves', help='runtime save folder (default ./saves)')
+    ap.add_argument('--template', help='Xbox "User N" to build on (default: the first profile under --saves)')
     ap.add_argument('--force', action='store_true', help='replace an existing "User N" (the old file moves to <saves>/import_backup/)')
     a = ap.parse_args()
 
@@ -367,16 +485,22 @@ def main():
         if a.user and n != a.user:
             continue
         hits = [off] if off is not None else find_record(b)
-        if hits and hits[0] + RECORD_SIZE <= len(b):
+        if hits and plausible_record(b, hits[0]):
             pick, off = n, hits[0]
             break
     if pick is None:
         sys.exit('no profile record found; run with --inspect, then pass --user / --record-offset')
-    rec = bytearray(files[pick][off:off + RECORD_SIZE])
-    struct.pack_into('<I', rec, 0x124, struct.unpack_from('<I', rec, 0x11C)[0])
-
     name = f'User {a.slot}'
     title_dir = os.path.join(a.saves, 'UDATA', TITLE_ID)
+    tpl = a.template or find_template(title_dir)
+    if not tpl:
+        sys.exit('no Xbox profile to build on: create one in the game first (or pass --template)')
+    with open(tpl, 'rb') as f:
+        tdata = f.read()
+    if len(tdata) != XBOX_FILE_SIZE or tdata[:8] != HEADER:
+        sys.exit(f'{tpl} is not a TW2005 Xbox profile')
+    rec = ps2_to_xbox(files[pick][off:], tdata[8:8 + RECORD_SIZE])
+    print(f'building on {tpl}')
     folder = find_save_dir(title_dir, name)
     target = os.path.join(folder, name) if folder else None
     if target and os.path.exists(target):
