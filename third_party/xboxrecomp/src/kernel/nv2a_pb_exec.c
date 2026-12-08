@@ -3311,6 +3311,13 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
             backend_from_xf(va, &o[0]);
             backend_from_xf(vb, &o[1]);
             backend_from_xf(vc, &o[2]);
+            /* An immediate-mode triangle at one depth is 2D a camera placed
+             * (Tiger Woods PGA TOUR 2005's HUD and menu panels at w 686):
+             * handed on as screen space (rhw 1), which with one w for all
+             * three vertices rasterises the same, so a back end can tell it
+             * from the 3D scene. */
+            if (s_gpu.inline_active && a[3] == b[3] && a[3] == c[3])
+                o[0].rhw = o[1].rhw = o[2].rhw = 1.0f;
             s_bcount += 3;
         }
         return;
@@ -4041,17 +4048,28 @@ static void raster_batch(void)
         raster_batch_program();
         return;
     }
-    if (!batch_is_screen_space()) {
-        /* Inline (immediate-mode) vertices in object space under the fixed-
-         * function transform: Tiger Woods PGA TOUR 2005 draws its menu text
-         * one glyph quad per SET_BEGIN_END with SET_VERTEX_DATA4F and the
-         * composite matrix. Inline batches stay on the screen-space path when
-         * they pass for screen space (as before); these do not, and were
-         * dropped -- every label in its front end. */
-        if (s_gpu.inline_active && s_gpu.composite_set && (s_gpu.xf_mode & 3) != 2) {
+    /* Inline (immediate-mode) vertices under the fixed-function transform
+     * with a composite matrix set go through that matrix, as the hardware
+     * does, even when they pass for screen space. Tiger Woods PGA TOUR 2005
+     * draws its menu text one glyph quad per SET_BEGIN_END in object space
+     * (0..1 through a 576x448 matrix), and its HUD and menu panels in its
+     * 512x448 layout space at z 686 through a camera that maps them onto the
+     * 576x448 safe area at +32,+16 (x * 1.125 + 32, y + 16). Taken as screen
+     * space, the panels sat 1.125x too narrow and 32/16 px up and left of
+     * their text. RECOMP_INLINE_SCREEN=1 restores the screen-space reading. */
+    {
+        static int inline_screen = -1;
+        if (inline_screen < 0) {
+            const char *e = getenv("RECOMP_INLINE_SCREEN");
+            inline_screen = e && e[0] == '1';
+        }
+        if (s_gpu.inline_active && s_gpu.composite_set && (s_gpu.xf_mode & 3) != 2
+            && (!inline_screen || !batch_is_screen_space())) {
             raster_batch_program();
             return;
         }
+    }
+    if (!batch_is_screen_space()) {
         s_gpu.batches_untransformed++;
         return;
     }

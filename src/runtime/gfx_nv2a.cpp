@@ -34,6 +34,7 @@
 #include <unordered_map>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -608,9 +609,13 @@ struct State {
     bool widescreen = false;
     float ws_x = 1.0f;
     float ws_l = 0.0f, ws_r = 0.0f;   // last crop's left/right edge, guest px (0, 0: whole target)
-    // The previous screen-space draw's anchor and box, so a string drawn a
-    // glyph per draw keeps the anchor of its first glyph (ws_scale_cpu).
-    struct WsRun { int mode = -1; uint32_t tex = 0; float x0 = 0, x1 = 0, y0 = 0, y1 = 0; } ws_run;
+    // 2D elements placed this frame and last (ws_scale_cpu): a string drawn a
+    // glyph per draw keeps the anchor of its first glyph and is classified by
+    // its whole extent as last frame drew it; text and icons inside a panel
+    // take the panel's anchor. ws_open: this frame's element a run extends.
+    struct WsElem { float x0, x1, y0, y1; uint32_t tex; int mode; float kx, ky; };   // k: first draw's corner
+    std::vector<WsElem> ws_prev, ws_cur;
+    int ws_open = -1;
     GLuint pvao = 0, pvbo = 0, pibo = 0;
     StreamRing vring, iring, uring;   // vertices, indices, uniform blocks
     uint32_t ubo_lap = 0, const_lap = 0;   // uring lap the bound State / Consts blocks were written in
@@ -2259,13 +2264,23 @@ float ws_scale_for(const Nv2aSurface *surf) {
 // x' = a x + b in target pixels. The 3D is narrowed about the centre
 // (ws_scale_for), and the 2D drawn over it has to be narrowed too, or every
 // icon, bar and letter is 4/3 wide: TW05's HUD and menus are designed for a
-// 4:3 screen. Each 2D element keeps its 4:3 width but is anchored by where
-// it sits: left of 276/640 it is placed from the window's left edge, right
-// of 400/640 from the right edge, in between it stays centred, as 2D over a
-// 3D point ("22ft") must. One reaching from the left third into the right (a
-// bar under both panels) is stretched from its left-anchored left end to its
-// right-anchored right end. A string drawn a glyph per draw (and a button
-// icon beside it on the same row) keeps the anchor of its first draw.
+// 4:3 screen. Each 2D element keeps its 4:3 width and is anchored to the
+// edge of the 16:9 window it belongs to: a panel left of the centre keeps
+// its distance from the crop's left edge (TW05's safe area, x 32), one right
+// of it from the right edge (608), so the HUD sits in the window's corners
+// and the menus along its sides. What crosses the centre, or sits within
+// 44 px of it, stays centred (dialogs, "22ft" over the aim point, PRESS
+// START). A strip from one edge of the safe area to the other (a menu's
+// title rule), or one that crosses the centre and reaches an edge (the menu's
+// bottom bar, which carries on from the left-anchored EA logo piece), is
+// stretched between them.
+// Groups move together: text and icons inside a panel (or a header sitting
+// on a centred dialog) take the panel's anchor, from this frame's panels or,
+// for one drawn after its contents, last frame's; a border stacked on an
+// element of the same width takes that element's anchor. A string drawn a glyph
+// per draw keeps its first glyph's anchor, chosen from the whole string's
+// extent as last frame drew it (a centred line whose first letters lie left
+// of the centre band stays centred).
 // What stays wide is what should fill the 16:9 frame: backdrops (a quad a
 // third of the clip or more each way: the menu's 224x224 background tiles
 // and swirls) and composites of a render target (the menu golfer's pass,
@@ -2276,60 +2291,117 @@ float ws_scale_for(const Nv2aSurface *surf) {
 struct WsXform { float a = 1.0f, b = 0.0f; };
 WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sampled, float tw) {
     const float k = ws_scale_for(surf);
-    if (k == 1.0f) { s.ws_run.mode = -1; return {}; }
-    const float cx = tw * 0.5f;
-    const WsXform centre{k, cx * (1.0f - k)};
+    const int open = s.ws_open;
+    s.ws_open = -1;
+    if (k == 1.0f) return {};
     float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
     for (uint32_t i = 0; i < b->count; ++i) {
         const Nv2aVertex &v = b->vertices[i];
-        if (v.rhw != 1.0f) { s.ws_run.mode = -1; return centre; }   // perspective
+        if (v.rhw != 1.0f) {   // perspective: about the target's centre, as the GPU path does
+            const float c = tw * 0.5f;
+            return {k, c * (1.0f - k)};
+        }
         x0 = std::min(x0, v.x); x1 = std::max(x1, v.x);
         y0 = std::min(y0, v.y); y1 = std::max(y1, v.y);
     }
-    const State::WsRun r = s.ws_run;
-    s.ws_run.mode = -1;
+    // The crop's edges (the whole target before the first crop) and centre.
+    const float el = s.ws_r > s.ws_l ? s.ws_l : 0.0f;
+    const float er = s.ws_r > s.ws_l ? s.ws_r : tw;
+    const float cx = (el + er) * 0.5f;
+    const WsXform centre{k, cx * (1.0f - k)};
     if (b->stage_tex[1] && b->stage_tex[2]) return centre;   // a movie
     if (rt_sampled) return {};
     const float cw = static_cast<float>(surf->width - surf->clip_x);
     const float ch = static_cast<float>(surf->height - surf->clip_y);
     if (x1 - x0 >= cw / 3.0f && y1 - y0 >= ch / 3.0f) return {};   // a backdrop
-    // The crop's edges (the whole target before the first crop).
-    const float el = s.ws_r > s.ws_l ? s.ws_l : 0.0f;
-    const float er = s.ws_r > s.ws_l ? s.ws_r : tw;
-    // The whole 4:3 frame's edge lands on the crop's: the badge and club icon
-    // TW05 places partly in the overscan margin are shown whole.
-    const WsXform left{k, el}, right{k, er - k * tw};
-    // The left zone ends in the gap between TW05's HUD panels (left bars end
-    // at x 236, right bars start at 283): "400 yds" and "252 yards" (centres
-    // near 250) close the left panel and stay with its bars. "22ft" (centre
-    // 347, over the aim point) stays centred; "2 MPH" (418) is right.
-    const float zl = tw * (276.0f / 640.0f), zr = tw * (400.0f / 640.0f);
-    int mode;   // 0 left, 1 centre, 2 right, 3 stretched between
+    const WsXform left{k, el * (1.0f - k)}, right{k, er * (1.0f - k)};
+    const float band = 44.0f * (er - el) / 576.0f;   // the centre band's half width
     const uint32_t tex = b->texture ? b->texture->offset : 0;
-    const float h = y1 - y0;
-    const float rh = r.y1 - r.y0, w = x1 - x0;
-    const float ov = std::min(y1, r.y1) - std::max(y0, r.y0);   // rows shared with the last run
-    const bool run = r.mode >= 0 && r.mode <= 2;
-    float rx0 = x0;   // the run's left end
-    if (run && ov > 0.5f * std::min(h, rh) && x0 >= r.x1 - 0.5f * h && x0 <= r.x1 + 1.5f * h &&
-        (tex == r.tex || w <= 4.0f * h)) {
-        mode = r.mode;   // the next glyph of the same string, or its button icon
-        rx0 = std::min(r.x0, x0);
-    } else if (run && tex != r.tex && r.x1 - r.x0 <= 2.0f * rh && y0 >= r.y1 - 0.5f * h &&
-               y0 <= r.y1 + h && x0 <= r.x1 + 2.0f * h && x1 >= r.x0) {
-        // A label just under a button icon. The icon has its own texture: a
-        // glyph over the next text row is a separate field, not an icon.
+    const float h = y1 - y0, w = x1 - x0;
+    int mode = -1;   // 0 left, 1 centre, 2 right, 3 stretched between the edges
+    // The next glyph of a string, or its button icon: same row, starting where
+    // the run ends. The run the last draw extended first, then this frame's
+    // latest runs, since another draw can come between two pieces of a line
+    // (the blinking PRESS START splits the title's copyright line in two).
+    auto extends = [&](int i) {
+        if (i < 0 || i >= static_cast<int>(s.ws_cur.size())) return false;
+        State::WsElem &r = s.ws_cur[static_cast<size_t>(i)];
+        const float rh = r.y1 - r.y0;
+        const float ov = std::min(y1, r.y1) - std::max(y0, r.y0);
+        if (!(ov > 0.5f * std::min(h, rh) && x0 >= r.x1 - 0.5f * h && x0 <= r.x1 + 1.5f * h &&
+              (tex == r.tex || w <= 4.0f * h)))
+            return false;
+        r.x1 = std::max(r.x1, x1);
+        r.y0 = std::min(r.y0, y0);
+        r.y1 = std::max(r.y1, y1);
+        s.ws_open = i;
         mode = r.mode;
-    } else if (run && tex != r.tex && w <= 2.0f * h && r.y0 >= y1 - 0.5f * rh && r.y0 <= y1 + rh &&
-               x1 >= r.x0 - 2.0f * h && x0 <= r.x1) {
-        mode = r.mode;   // a button icon over its label, drawn after it ("A" over "SELECT")
-    } else if (x0 < zl && x1 > zr) {
-        mode = 3;
-    } else {
-        const float mid = (x0 + x1) * 0.5f;
-        mode = mid < zl ? 0 : mid > zr ? 2 : 1;
+        return true;
+    };
+    if (!extends(open))
+        for (int i = static_cast<int>(s.ws_cur.size()) - 1, n = 0; i >= 0 && n < 32; --i, ++n)
+            if (i != open && extends(i)) break;
+    if (mode < 0) {
+        // The extent to classify by: the whole string, if last frame drew one
+        // starting here.
+        float fx0 = x0, fx1 = x1;
+        auto same = [&](const State::WsElem &p) {
+            return p.tex == tex && std::fabs(p.kx - x0) < 0.75f && std::fabs(p.ky - y0) < 0.75f;
+        };
+        for (const auto &p : s.ws_prev)
+            if (same(p)) {
+                fx1 = std::max(fx1, p.x1);
+                break;
+            }
+        // The smallest panel holding this element (its centre inside, or the
+        // element on its top or bottom edge within its width): this frame's
+        // first, then last frame's.
+        const float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
+        auto holder = [&](const std::vector<State::WsElem> &v, size_t n) {
+            const State::WsElem *best = nullptr;
+            for (size_t i = 0; i < n; ++i) {
+                const State::WsElem &p = v[i];
+                const float pw = p.x1 - p.x0, ph = p.y1 - p.y0;
+                if (pw < 2.0f * w || pw < 24.0f || p.mode < 0 || same(p)) continue;
+                const bool inside = mx >= p.x0 && mx <= p.x1 && my >= p.y0 && my <= p.y1;
+                const bool on_edge = x0 >= p.x0 - 4.0f && x1 <= p.x1 + 4.0f &&
+                                     ((y1 >= p.y0 - 12.0f && y1 <= p.y0 + 0.5f * ph) ||
+                                      (y0 <= p.y1 + 12.0f && y0 >= p.y1 - 0.5f * ph));
+                if ((inside || (on_edge && p.mode == 1)) && (!best || pw * ph < (best->x1 - best->x0) * (best->y1 - best->y0)))
+                    best = &p;
+            }
+            return best;
+        };
+        // A border or rule stacked on an element of the same width (the
+        // menu tab's top and bottom lines) goes with it.
+        auto stacked = [&](const std::vector<State::WsElem> &v) {
+            const State::WsElem *best = nullptr;
+            for (const auto &q : v)
+                if (q.mode >= 0 && !same(q) && std::fabs(q.x0 - x0) < 2.0f && std::fabs(q.x1 - x1) < 2.0f &&
+                    y1 >= q.y0 - 4.0f && y0 <= q.y1 + 4.0f)
+                    best = &q;
+            return best;
+        };
+        const State::WsElem *p = stacked(s.ws_cur);
+        if (!p) p = stacked(s.ws_prev);
+        if (!p) p = holder(s.ws_cur, s.ws_cur.size());
+        if (!p) p = holder(s.ws_prev, s.ws_prev.size());
+        if (p) {
+            mode = p->mode == 3 ? (mx < cx - band ? 0 : mx > cx + band ? 2 : 1) : p->mode;
+        } else if ((fx0 <= el + 8.0f && fx1 >= er - 8.0f) ||
+                   (fx0 < cx - 8.0f && fx1 > cx + 8.0f && (fx0 <= el + 8.0f || fx1 >= er - 8.0f))) {
+            mode = 3;
+        } else if (fx0 < cx - 8.0f && fx1 > cx + 8.0f) {
+            mode = 1;
+        } else {
+            const float fm = (fx0 + fx1) * 0.5f;
+            mode = fm < cx - band ? 0 : fm > cx + band ? 2 : 1;
+        }
+        if (s.ws_cur.size() < 4096) {
+            s.ws_cur.push_back({x0, x1, y0, y1, tex, mode, x0, y0});
+            s.ws_open = static_cast<int>(s.ws_cur.size()) - 1;
+        }
     }
-    if (mode != 3) s.ws_run = {mode, tex, rx0, x1, y0, y1};
     switch (mode) {
     case 0: return left;
     case 2: return right;
@@ -3066,6 +3138,9 @@ Crop present_crop(Target &t) {
                  static_cast<float>(s.out_h) / static_cast<float>(s.out_w);
         s.ws_l = static_cast<float>(c.x0);
         s.ws_r = static_cast<float>(c.x1);
+        s.ws_prev.swap(s.ws_cur);
+        s.ws_cur.clear();
+        s.ws_open = -1;
     }
     return c;
 }

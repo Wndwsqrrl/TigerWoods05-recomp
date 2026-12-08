@@ -320,8 +320,16 @@ void nv2a_pb_scan(uint32_t put_phys)
         s_get = put, s_pend_left = 0;
         return;
     }
-    if (s_exec_enabled)
+    if (s_exec_enabled) {
+        extern void nv2a_pb_exec_walk_begin(void);
         get_reg = xbox_Nv2aRegPtr(NV2A_USER_DMA_GET);
+        /* The flip hold's vblank, as the segment scan sets it. Never set
+         * here before, every flip under this walk was measured from vblank
+         * 0: holds released at once until the hold's own flip count caught
+         * up with the real vblank count -- after the intro movies (30 fps on
+         * a 60 Hz count) TW05 ran unpaced at 300-500 flips/s for seconds. */
+        nv2a_pb_exec_walk_begin();
+    }
 
     pb_consume(mem, put, &words);             /* the method PUT stalled inside */
 
@@ -428,6 +436,13 @@ void nv2a_pb_scan(uint32_t put_phys)
         }
         unknown++;
     }
+
+    /* Every way out of the loop leaves GET at PUT, which lies in the main
+     * ring, so the walk is at the top level. The abort paths above (bad
+     * target, runaway, out of range) used to keep a CALL open: every later
+     * flip then read as inside a call and was never held, and the next CALL
+     * was refused as nested, dropping the rest of its segment. */
+    s_in_call = 0;
 
     if (get_reg) {                            /* what the poll thread writes too */
         *get_reg = s_get;

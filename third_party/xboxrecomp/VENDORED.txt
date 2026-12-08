@@ -401,3 +401,21 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
   src/kernel/nv2a_backend.h, nv2a_pb_exec.c (MIT): Nv2aSurface carries the
     surface clip's origin (clip_x, clip_y), so a back end can clip to the
     whole surface clip and tell the title's safe area from the buffer.
+  src/kernel/nv2a_pb_exec.c (MIT): inline (immediate-mode) batches under
+    the fixed-function transform with a composite matrix set always go
+    through that matrix, even when they pass for screen space. Tiger Woods
+    PGA TOUR 2005 draws its HUD and menu panels in a 512x448 layout space
+    through a camera onto its 576x448 safe area (x * 1.125 + 32, y + 16);
+    read as screen space they sat 1.125x too narrow and up and left of their
+    text. RECOMP_INLINE_SCREEN=1 restores the old reading.
+  src/kernel/nv2a_pb_exec.c (MIT): an immediate-mode triangle whose three
+    vertices share one w is handed to the back end with rhw 1 (screen
+    space); it rasterises the same, and a back end can tell such 2D from
+    the 3D scene.
+  src/kernel/nv2a_pb_scan.c (MIT): the DMA walk sets the flip hold's vblank
+    (nv2a_pb_exec_walk_begin) at the start of each walk, as the segment scan
+    does; every flip was measured from vblank 0 and ran unpaced after the
+    intro movies. The walk also leaves a pushbuffer CALL when it ends (GET is
+    at PUT, in the main ring): its abort paths kept the CALL open, so every
+    later flip read as inside a call and was never held, and the next CALL
+    was refused as nested.
