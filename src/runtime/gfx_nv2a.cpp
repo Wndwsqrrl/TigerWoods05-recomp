@@ -2271,9 +2271,11 @@ float ws_scale_for(const Nv2aSurface *surf) {
 // and the menus along its sides. What crosses the centre, or sits within
 // 44 px of it, stays centred (dialogs, "22ft" over the aim point, PRESS
 // START). A strip from one edge of the safe area to the other (a menu's
-// title rule), or one that crosses the centre and reaches an edge (the menu's
-// bottom bar, which carries on from the left-anchored EA logo piece), is
-// stretched between them.
+// title rule), or a bar at least four times as wide as it is tall that
+// crosses the centre and reaches an edge (the menu's bottom bar, which
+// carries on from the left-anchored EA logo piece), is stretched between
+// them. A header tab on a centred panel's top edge (USER SELECT, SCORECARD)
+// goes with the panel even where it hangs past the panel's corner.
 // Groups move together: text and icons inside a panel (or a header sitting
 // on a centred dialog) take the panel's anchor, from this frame's panels or,
 // for one drawn after its contents, last frame's; a border stacked on an
@@ -2328,7 +2330,11 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         State::WsElem &r = s.ws_cur[static_cast<size_t>(i)];
         const float rh = r.y1 - r.y0;
         const float ov = std::min(y1, r.y1) - std::max(y0, r.y0);
-        if (!(ov > 0.5f * std::min(h, rh) && x0 >= r.x1 - 0.5f * h && x0 <= r.x1 + 1.5f * h &&
+        // The overlap allowed follows the taller of the two: a '.' is 4 px
+        // tall and overlaps the letter before it by more than 2 px (the
+        // title's copyright line broke at "Inc.").
+        const float lh = std::max(h, rh);
+        if (!(ov > 0.5f * std::min(h, rh) && x0 >= r.x1 - 0.5f * lh && x0 <= r.x1 + 1.5f * h &&
               (tex == r.tex || w <= 4.0f * h)))
             return false;
         r.x1 = std::max(r.x1, x1);
@@ -2362,9 +2368,12 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
             for (size_t i = 0; i < n; ++i) {
                 const State::WsElem &p = v[i];
                 const float pw = p.x1 - p.x0, ph = p.y1 - p.y0;
-                if (pw < 2.0f * w || pw < 24.0f || p.mode < 0 || same(p)) continue;
+                // Not a run of the same texture: a string's shadow and the
+                // string itself would hold each other frame to frame and
+                // keep whatever anchor they once had.
+                if (pw < 2.0f * w || pw < 24.0f || p.mode < 0 || p.tex == tex) continue;
                 const bool inside = mx >= p.x0 && mx <= p.x1 && my >= p.y0 && my <= p.y1;
-                const bool on_edge = x0 >= p.x0 - 4.0f && x1 <= p.x1 + 4.0f &&
+                const bool on_edge = std::min(x1, p.x1) - std::max(x0, p.x0) >= 0.25f * w &&
                                      ((y1 >= p.y0 - 12.0f && y1 <= p.y0 + 0.5f * ph) ||
                                       (y0 <= p.y1 + 12.0f && y0 >= p.y1 - 0.5f * ph));
                 if ((inside || (on_edge && p.mode == 1)) && (!best || pw * ph < (best->x1 - best->x0) * (best->y1 - best->y0)))
@@ -2373,7 +2382,9 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
             return best;
         };
         // A border or rule stacked on an element of the same width (the
-        // menu tab's top and bottom lines) goes with it.
+        // menu tab's top and bottom lines) goes with it: this frame's only,
+        // since a tab and last frame's borders would keep each other on a
+        // stale anchor (GAME PAUSED stayed left after the scorecard).
         auto stacked = [&](const std::vector<State::WsElem> &v) {
             const State::WsElem *best = nullptr;
             for (const auto &q : v)
@@ -2383,13 +2394,13 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
             return best;
         };
         const State::WsElem *p = stacked(s.ws_cur);
-        if (!p) p = stacked(s.ws_prev);
         if (!p) p = holder(s.ws_cur, s.ws_cur.size());
         if (!p) p = holder(s.ws_prev, s.ws_prev.size());
         if (p) {
             mode = p->mode == 3 ? (mx < cx - band ? 0 : mx > cx + band ? 2 : 1) : p->mode;
         } else if ((fx0 <= el + 8.0f && fx1 >= er - 8.0f) ||
-                   (fx0 < cx - 8.0f && fx1 > cx + 8.0f && (fx0 <= el + 8.0f || fx1 >= er - 8.0f))) {
+                   (fx0 < cx - 8.0f && fx1 > cx + 8.0f && (fx0 <= el + 8.0f || fx1 >= er - 8.0f) &&
+                    fx1 - fx0 >= 4.0f * h)) {
             mode = 3;
         } else if (fx0 < cx - 8.0f && fx1 > cx + 8.0f) {
             mode = 1;
