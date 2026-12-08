@@ -7,30 +7,80 @@
 //   Z:\  -> utility/cache partition (toolkit managed)
 //
 // TW05_PATH_LOG=1 logs each guest path the title opens (bring-up aid).
-// Phase 3 adds the ./mods/ redirect through g_xbox_path_redirect.
+//
+// Loose-file override: a file at ./mods/<path> replaces the disc's
+// game_data/<path> for every open of D:\<path> (any .viv/.big archive, a
+// course or golfer file, EA Sports Trax audio). Paths match case-insensitively;
+// the folder is indexed once at boot, so files added while the game runs are
+// picked up on the next launch. ./mods/textures/ holds texture replacements
+// (tex_replace.cpp) and is not part of the disc overlay. A directory listing
+// of D:\ still shows the disc's files only: an override replaces a file the
+// title opens by name.
 
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace fs = std::filesystem;
+
+#if defined(_WIN32)
+using host_char = wchar_t;          // kernel.h: xbox_host_char is WCHAR
+using host_dword = unsigned long;   // DWORD
+#else
+using host_char = char;
+using host_dword = uint32_t;
+#endif
 
 extern "C" {
 // xboxrecomp public API (kernel.h)
 extern void (*g_xbox_path_hook)(const char *xbox_path);
 extern void (*g_xbox_read_hook)(const char *host_path, unsigned long long offset,
                                 unsigned long length);
+extern int (*g_xbox_path_redirect)(const char *xbox_path, const char *rel, host_char *host_path_buf,
+                                   host_dword buf_size);
 }
 
 namespace {
 void (*g_prev_path_hook)(const char *) = nullptr;
 std::mutex g_mu;
 std::unordered_set<std::string> g_seen;
+
+// Lower-cased '/'-separated path below ./mods/ -> host file.
+std::unordered_map<std::string, fs::path> g_mods;
+
+std::string mod_key(const char *rel) {
+    std::string k;
+    for (const char *p = rel; *p; ++p) {
+        const char c = *p == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
+        if (c == '/' && (k.empty() || k.back() == '/')) continue;
+        k += c;
+    }
+    return k;
+}
+
+int mods_redirect(const char *xbox_path, const char *rel, host_char *buf, host_dword size) {
+    if (!rel || !buf || !size) return 0;
+    const auto it = g_mods.find(mod_key(rel));
+    if (it == g_mods.end()) return 0;
+#if defined(_WIN32)
+    const std::wstring s = it->second.wstring();
+#else
+    const std::string s = it->second.string();
+#endif
+    if (s.size() + 1 > size) return 0;
+    for (size_t i = 0; i <= s.size(); ++i) buf[i] = s.c_str()[i];
+    std::lock_guard lk(g_mu);
+    if (g_seen.insert("mod:" + it->first).second)
+        std::fprintf(stderr, "[MODS] %s -> %s\n", xbox_path ? xbox_path : rel, it->second.string().c_str());
+    return 1;
+}
 
 bool env_on(const char *name) {
     const char *v = std::getenv(name);
@@ -64,6 +114,16 @@ extern "C" void tw_vfs_init(const char *mods_dir) {
     }
     std::error_code ec;
     const fs::path mods = fs::absolute(mods_dir, ec);
-    if (fs::is_directory(mods, ec))
-        std::printf("[BOOT] mod folder %s present (override lands in Phase 3)\n", mods.string().c_str());
+    if (!fs::is_directory(mods, ec)) return;
+    for (fs::recursive_directory_iterator it(mods, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        const fs::path rel = it->path().lexically_relative(mods);
+        if (it.depth() == 0 && it->is_directory(ec) && mod_key(rel.string().c_str()) == "textures") {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (it->is_regular_file(ec)) g_mods[mod_key(rel.generic_string().c_str())] = it->path();
+    }
+    std::printf("[BOOT] mods: %zu loose file(s) override game_data from %s\n", g_mods.size(), mods.string().c_str());
+    if (!g_mods.empty()) g_xbox_path_redirect = mods_redirect;
 }

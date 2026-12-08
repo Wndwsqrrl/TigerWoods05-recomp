@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -72,6 +73,9 @@ struct Port {
 
 std::mutex g_lock;
 std::array<Port, kMaxPorts> g_ports;
+// Whether the gamepad on port 0 is a PlayStation pad: button prompts in
+// RECOMP_BUTTON_PROMPTS=auto follow it, switching live when it changes.
+std::atomic<int> g_port0_ps{0};
 bool g_sdl_ok = false;
 std::chrono::steady_clock::time_point g_next_scan{};
 float g_deadzone = 0.08f;
@@ -127,6 +131,13 @@ void rescan_locked() {
         }
     }
     SDL_free(ids);
+    int ps = 0;
+    if (SDL_Gamepad *pad = g_ports[0].pad) {
+        const SDL_GamepadType t = SDL_GetGamepadType(pad);
+        ps = t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5;
+    }
+    if (g_port0_ps.exchange(ps) != ps)
+        SDL_Log("[input] port 0 prompts: %s", ps ? "PlayStation" : "Xbox");
 }
 
 void maybe_rescan_locked() {
@@ -258,3 +269,7 @@ extern "C" int xbox_InputAnyOpen(void) {
     std::lock_guard lk(g_lock);
     return std::any_of(g_ports.begin(), g_ports.end(), [](const Port &p) { return p.pad; });
 }
+
+// tex_replace.cpp: RECOMP_BUTTON_PROMPTS=auto picks PlayStation prompts while
+// a PlayStation pad holds port 0 (updated on each rescan, every 500 ms).
+extern "C" int tw_input_port0_playstation(void) { return g_port0_ps.load(std::memory_order_relaxed); }
