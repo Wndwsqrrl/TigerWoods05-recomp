@@ -40,6 +40,8 @@ Folder g_prompts[kStyles];      // assets/prompts_<style>; [0] unused
 std::mutex g_mu;
 std::unordered_map<uint64_t, std::unique_ptr<TexReplacement>> g_loaded[kStyles];
 int g_mode = -1;                // -1 auto, else a fixed style
+fs::path g_load_dir[kStyles];   // assets/prompts_<style>/load; [0] unused
+std::string g_load_pending;     // "<lang>_<index>" opened, picture not yet seen
 
 bool parse_hash(const std::string &stem, uint64_t &h) {
     if (stem.size() != 16) return false;
@@ -72,6 +74,7 @@ void init() {
     index_folder(g_mods, fs::path(m && *m ? m : "mods") / "textures");
     const char *a = std::getenv("TW05_ASSETS_DIR");
     index_folder(g_prompts[1], fs::path(a && *a ? a : "assets") / "prompts_ps");
+    g_load_dir[1] = fs::path(a && *a ? a : "assets") / "prompts_ps" / "load";
     const char *p = std::getenv("RECOMP_BUTTON_PROMPTS");
     g_mode = !p || !*p || !std::strcmp(p, "auto") ? -1 : !std::strcmp(p, "ps") ? 1 : 0;
     std::fprintf(stderr, "[TEX] %zu mod texture(s), %zu PlayStation prompt(s), prompts %s\n",
@@ -109,7 +112,16 @@ int tw_tex_style(void) {
     return tw_input_port0_playstation() ? 1 : 0;
 }
 
-const TexReplacement *tw_tex_replacement(uint64_t hash, int style) {
+void tw_tex_note_load_screen(const char *lang, int index) {
+    std::call_once(g_once, init);
+    std::lock_guard lk(g_mu);
+    g_load_pending.clear();
+    if (!lang) return;
+    for (const char *p = lang; *p; ++p) g_load_pending += static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
+    g_load_pending += "_" + std::to_string(index);
+}
+
+const TexReplacement *tw_tex_replacement(uint64_t hash, int style, uint32_t w, uint32_t h) {
     std::call_once(g_once, init);
     if (style < 0 || style >= kStyles) style = 0;
     std::lock_guard lk(g_mu);   // only on a (re)decode, never per draw
@@ -120,6 +132,22 @@ const TexReplacement *tw_tex_replacement(uint64_t hash, int style) {
         mod = true;
     } else if (auto jt = g_prompts[style].files.find(hash); jt != g_prompts[style].files.end()) {
         file = &jt->second;
+    } else if (!g_load_pending.empty() && w == 512 && (h == 448 || h == 512)) {
+        // The loading screen's picture (see tex_replace.h).
+        // Bound for every style that has one, so a later style switch
+        // (auto: another pad) re-uploads it either way.
+        const std::string key = std::move(g_load_pending);
+        g_load_pending.clear();
+        for (int st = 1; st < kStyles; ++st) {
+            std::error_code ec;
+            if (g_load_dir[st].empty()) continue;
+            const fs::path png = g_load_dir[st] / (key + ".png");
+            if (!fs::is_regular_file(png, ec)) continue;
+            g_prompts[st].files[hash] = png;
+            std::fprintf(stderr, "[TEX] loading screen %s: %016llX -> %s\n", key.c_str(),
+                         static_cast<unsigned long long>(hash), png.string().c_str());
+        }
+        if (auto lt = g_prompts[style].files.find(hash); lt != g_prompts[style].files.end()) file = &lt->second;
     }
     if (!file) return nullptr;
     auto &slot = g_loaded[style][hash];

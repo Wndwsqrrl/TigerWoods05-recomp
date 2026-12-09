@@ -602,10 +602,12 @@ struct State {
     // Vertex programs run on the GPU (TW05_GFX_VSH=cpu: by the executor).
     bool vsh_gpu = true, clip_dist = false;
     bool es_clip = false;   // ES with GL_EXT_clip_cull_distance: the near-plane clip distance
-    // RECOMP_WIDESCREEN: the window is 16:9, each frame is cropped to what the
-    // title drew (present_crop), and perspective draws are narrowed by
-    // ws_x = crop aspect / window aspect (0.75 for a whole 640x480 frame;
-    // 1 with 16:9 off). See ws_scale_for.
+    // Reframing, on under RECOMP_WIDESCREEN (a 16:9 window) or
+    // RECOMP_FULL_FRAME (default on; the 4:3 window): each frame is cropped
+    // to what the title drew (present_crop, the TV-safe area) and stretched
+    // over the window, and perspective draws are narrowed by
+    // ws_x = crop aspect / window aspect (0.75 for a whole 640x480 frame in
+    // 16:9, 0.964 for the 576x448 safe area in 4:3). See ws_scale_for.
     bool widescreen = false;
     float ws_x = 1.0f;
     float ws_l = 0.0f, ws_r = 0.0f;   // last crop's left/right edge, guest px (0, 0: whole target)
@@ -619,6 +621,10 @@ struct State {
     // The last screen-space draw's anchor when it was pinned to an edge
     // (left or right), and the draw number it was: a vertex-program draw
     // straight after it is a 3D piece of that HUD element (ws_follow_2d).
+    // Stage 0's UV range (texels) of the batch being bound, for the
+    // feedback copy (bind_texture); valid only while be_draw binds stage 0.
+    struct { bool valid = false; float u0, u1, v0, v1; } fb_uv;
+    uint64_t st_fb_partial = 0, st_fb_pixels = 0;
     uint64_t draw_seq = 0, ws_pin_seq = ~0ull;
     float ws_pin_a = 1.0f, ws_pin_b = 0.0f;
     GLuint pvao = 0, pvbo = 0, pibo = 0;
@@ -1942,11 +1948,42 @@ bool bind_texture(const Nv2aTexture *tex) {
             s.feedback_w = t.sw;
             s.feedback_h = t.sh;
         }
+        // Only the texels this draw can read, when its UVs are known (an
+        // executor-transformed batch on stage 0: fb_uv): they interpolate
+        // inside the vertices' range, so that rectangle plus a texel for the
+        // filter is all that has to be current. TW05 draws ~30 such quads a
+        // frame over a strip of the frame; a whole-surface copy each is
+        // ~1 GB/s at 4K. Wrapped coordinates outside the texture, or a
+        // program batch, copy everything.
+        GLint cx = 0, cy = 0;
+        GLsizei cw = static_cast<GLsizei>(t.sw), ch = static_cast<GLsizei>(t.sh);
+        // TW05_GFX_FB_FULL=1: whole-surface copies (for comparison).
+        static const bool fb_full = [] {
+            const char *v = std::getenv("TW05_GFX_FB_FULL");
+            return v && *v == '1';
+        }();
+        if (s.fb_uv.valid && !fb_full && t.width && t.height) {
+            float u0 = s.fb_uv.u0, u1 = s.fb_uv.u1, v0 = s.fb_uv.v0, v1 = s.fb_uv.v1;
+            const float tw = static_cast<float>(t.width), th = static_cast<float>(t.height);
+            const bool cu = wrap_mode(tex->addr_u) == GL_CLAMP_TO_EDGE, cv = wrap_mode(tex->addr_v) == GL_CLAMP_TO_EDGE;
+            if (cu) { u0 = std::clamp(u0, 0.0f, tw); u1 = std::clamp(u1, 0.0f, tw); }
+            if (cv) { v0 = std::clamp(v0, 0.0f, th); v1 = std::clamp(v1, 0.0f, th); }
+            if (u0 >= 0.0f && u1 <= tw && v0 >= 0.0f && v1 <= th) {
+                const float sx = static_cast<float>(t.sw) / tw, sy = static_cast<float>(t.sh) / th;
+                const int x0 = std::max(0, static_cast<int>(std::floor(u0 * sx)) - 2);
+                const int y0 = std::max(0, static_cast<int>(std::floor(v0 * sy)) - 2);
+                const int x1 = std::min(static_cast<int>(t.sw), static_cast<int>(std::ceil(u1 * sx)) + 2);
+                const int y1 = std::min(static_cast<int>(t.sh), static_cast<int>(std::ceil(v1 * sy)) + 2);
+                cx = x0; cy = y0;
+                cw = std::max(0, x1 - x0); ch = std::max(0, y1 - y0);
+                ++s.st_fb_partial;
+            }
+        }
         // The scissor clips this copy too; lift it.
         const bool scissor = gl.glIsEnabled(GL_SCISSOR_TEST) != 0;
         if (scissor) gl.glDisable(GL_SCISSOR_TEST);
-        gl.glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, static_cast<GLsizei>(t.sw),
-                               static_cast<GLsizei>(t.sh));
+        if (cw > 0 && ch > 0) gl.glCopyTexSubImage2D(GL_TEXTURE_2D, 0, cx, cy, cx, cy, cw, ch);
+        s.st_fb_pixels += static_cast<uint64_t>(cw) * static_cast<uint64_t>(ch);
         if (scissor) gl.glEnable(GL_SCISSOR_TEST);
         const bool point = ((tex->filter >> 16) & 0xFF) == 1;
         gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(point ? GL_NEAREST : GL_LINEAR));
@@ -2024,7 +2061,7 @@ bool bind_texture(const Nv2aTexture *tex) {
                          : tex->color == 0x0F ? GL_COMPRESSED_RGBA_S3TC_DXT5 : 0;
         if (tw_tex_dump_enabled() && dxt && s.s3tc && nv2a_backend_decode_texture(tex, s.argb.data()))
             tw_tex_dump(e.hash, tex->offset, tex->width, tex->height, tex->color, s.argb.data());
-        if (const TexReplacement *r = tw_tex_replacement(e.hash, style)) {
+        if (const TexReplacement *r = tw_tex_replacement(e.hash, style, tex->width, tex->height)) {
             const bool have = (r->overlay || tw_tex_dump_enabled()) && nv2a_backend_decode_texture(tex, s.argb.data());
             if (have && tw_tex_dump_enabled() && !(dxt && s.s3tc))
                 tw_tex_dump(e.hash, tex->offset, tex->width, tex->height, tex->color, s.argb.data());
@@ -2469,9 +2506,19 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     s.ubo.tcm[0][3] = static_cast<float>(s.rcdbg);
     s.ubo.tcm[1][3] = 0.0f;
     s.last_bind = b->texture ? "cached" : "none";
+    s.fb_uv.valid = b->count > 0 && b->texture && b->texture->offset == s.current_va;
+    s.fb_uv.u0 = s.fb_uv.v0 = 1e30f;
+    s.fb_uv.u1 = s.fb_uv.v1 = -1e30f;
+    for (uint32_t i = 0; s.fb_uv.valid && i < b->count; ++i) {
+        const Nv2aVertex &v = b->vertices[i];
+        if (!(std::isfinite(v.u) && std::isfinite(v.v))) { s.fb_uv.valid = false; break; }
+        s.fb_uv.u0 = std::min(s.fb_uv.u0, v.u); s.fb_uv.u1 = std::max(s.fb_uv.u1, v.u);
+        s.fb_uv.v0 = std::min(s.fb_uv.v0, v.v); s.fb_uv.v1 = std::max(s.fb_uv.v1, v.v);
+    }
     const bool textured = bind_texture(b->texture);
+    s.fb_uv.valid = false;
     {
-        const bool rt = std::strcmp(s.last_bind, "rendertarget") == 0 || std::strcmp(s.last_bind, "feedback") == 0;
+        const bool rt =std::strcmp(s.last_bind, "rendertarget") == 0 || std::strcmp(s.last_bind, "feedback") == 0;
         const float tw = static_cast<float>(t->width);
         const WsXform xf = ws_scale_cpu(surf, b, rt, tw);
         s.ubo.ff[3] = xf.a;
@@ -2599,16 +2646,18 @@ void be_flip() {
     if (el < 1.0) return;
     std::fprintf(stderr,
                  "[GFXSTAT] %.1f flips/s | draws %llu tris %llu (%.0f ms in draw incl. decode) | "
-                 "tex decodes %llu (%.0f ms) | rt samples %llu | readbacks %llu (%.0f ms) | "
-                 "vsh gpu draws %llu, built %llu (%zu cached) | per %.2fs\n",
+                 "tex decodes %llu (%.0f ms) | rt samples %llu (feedback %llu partial, %.1f Mpx copied) | "
+                 "readbacks %llu (%.0f ms) | vsh gpu draws %llu, built %llu (%zu cached) | per %.2fs\n",
                  s.st_flips / el, (unsigned long long)s.st_draws, (unsigned long long)s.st_tris,
                  s.st_draw_ms, (unsigned long long)s.st_decodes, s.st_decode_ms, (unsigned long long)s.st_rt_samples,
+                 (unsigned long long)s.st_fb_partial, static_cast<double>(s.st_fb_pixels) / 1e6,
                  (unsigned long long)s.st_readbacks, s.st_readback_ms, (unsigned long long)s.st_vsh_draws,
                  (unsigned long long)s.st_vsh_builds, s.programs.size(), el);
     std::fprintf(stderr, "[GFXSTAT] shaders: %zu programs, %zu fragment specialisations, %llu fs built, "
                  "%llu programs from disk (total)\n", s.programs.size(), s.fs_shaders.size(),
                  (unsigned long long)s.st_fs_builds, (unsigned long long)s.st_bin_loads);
     s.st_draws = s.st_tris = s.st_decodes = s.st_readbacks = s.st_flips = s.st_rt_samples = 0;
+    s.st_fb_partial = s.st_fb_pixels = 0;
     s.st_vsh_draws = s.st_vsh_builds = 0;
     s.st_decode_ms = s.st_readback_ms = s.st_draw_ms = 0;
     s.st_t0 = now;
@@ -3762,7 +3811,10 @@ extern "C" void tw_gfx_init(void) {
         const char *ws = std::getenv("RECOMP_WIDESCREEN");
         s.out_h = static_cast<uint32_t>(480.0f * scale + 0.5f);
         s.out_w = (ws && *ws && *ws != '0') ? (s.out_h * 16u + 8u) / 9u : (s.out_h * 4u + 1u) / 3u;
-        if (ws && *ws && *ws != '0') {
+        // RECOMP_FULL_FRAME=0: a 4:3 window shows the whole 640x480 buffer,
+        // the TV-safe border's black margins included.
+        const char *ff = std::getenv("RECOMP_FULL_FRAME");
+        if ((ws && *ws && *ws != '0') || !(ff && *ff == '0')) {
             s.widescreen = true;
             s.ws_x = (4.0f / 3.0f) * static_cast<float>(s.out_h) / static_cast<float>(s.out_w);
         }

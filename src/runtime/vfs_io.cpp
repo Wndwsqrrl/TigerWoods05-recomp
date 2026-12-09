@@ -46,6 +46,7 @@ extern void (*g_xbox_read_hook)(const char *host_path, unsigned long long offset
 extern int (*g_xbox_path_redirect)(const char *xbox_path, const char *rel, host_char *host_path_buf,
                                    host_dword buf_size);
 extern int (*g_xbox_dir_overlay)(const host_char *host_dir, host_char *overlay_buf, host_dword buf_size);
+void tw_tex_note_load_screen(const char *lang, int index);   // tex_replace.cpp
 }
 
 namespace {
@@ -143,6 +144,27 @@ void path_log_hook(const char *xbox_path) {
     if (!g_seen.insert(up).second) return;
     std::fprintf(stderr, "[VFS] %s\n", xbox_path);
 }
+// A loading screen, ...\Data\Load\<lang>\Load<n>.xbx: tex_replace.cpp swaps
+// its picture for the active prompt style's.
+void (*g_prev_load_hook)(const char *) = nullptr;
+void load_screen_hook(const char *xbox_path) {
+    if (g_prev_load_hook) g_prev_load_hook(xbox_path);
+    if (!xbox_path) return;
+    std::string p(xbox_path);
+    for (char &c : p) c = c == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const size_t at = p.find("data\\load\\");
+    if (at == std::string::npos) return;
+    const size_t lang = at + 10, sep = p.find('\\', lang);
+    if (sep == std::string::npos || sep == lang || p.compare(sep + 1, 4, "load") != 0) return;
+    const size_t num = sep + 5, dot = p.find(".xbx", num);
+    if (dot == std::string::npos || dot == num || dot + 4 != p.size()) return;
+    int n = 0;
+    for (size_t i = num; i < dot; ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(p[i]))) return;
+        n = n * 10 + (p[i] - '0');
+    }
+    tw_tex_note_load_screen(p.substr(lang, sep - lang).c_str(), n);
+}
 // TW05_READ_LOG=1: every successful read with its host file, offset, length.
 void read_log_hook(const char *host_path, unsigned long long offset, unsigned long length) {
     const char *name = host_path;
@@ -154,6 +176,8 @@ void read_log_hook(const char *host_path, unsigned long long offset, unsigned lo
 
 extern "C" void tw_vfs_init(const char *game_dir, const char *mods_dir) {
     if (env_on("TW05_READ_LOG")) g_xbox_read_hook = read_log_hook;
+    g_prev_load_hook = g_xbox_path_hook;
+    g_xbox_path_hook = load_screen_hook;
     if (env_on("TW05_PATH_LOG")) {
         g_prev_path_hook = g_xbox_path_hook;
         g_xbox_path_hook = path_log_hook;

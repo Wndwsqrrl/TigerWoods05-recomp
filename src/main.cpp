@@ -167,7 +167,9 @@ void apply_title_defaults() {
     // ws_scale_for). 2D HUD/menu quads keep 4:3 proportions, anchored to the
     // left edge, centre or right edge by where they sit, full-screen backdrops
     // stay full width, and FMV is pillarboxed (ws_scale_cpu).
-    // RECOMP_WIDESCREEN=0: the original 4:3 picture.
+    // RECOMP_WIDESCREEN=0: a 4:3 window, the safe area still cropped and
+    // filling it (RECOMP_FULL_FRAME=0 as well: the original picture, black
+    // TV-safe border and all).
     // RECOMP_RES_SCALE: internal resolution (native, 720p, 1080p, 1440p, 4k,
     // or a factor of 480 lines). Every colour/depth target is drawn at its
     // guest size times the factor; guest memory still gets guest-sized pixels.

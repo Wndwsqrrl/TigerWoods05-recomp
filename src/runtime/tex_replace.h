@@ -22,7 +22,15 @@ struct TexReplacement {
 // Active prompt style, RECOMP_BUTTON_PROMPTS=auto|xbox|ps: 0 Xbox (the
 // title's own), 1 PlayStation. auto follows the gamepad on port 0.
 int tw_tex_style(void);
-const TexReplacement *tw_tex_replacement(uint64_t hash, int style);
+// w, h: the guest texture's size (a loading screen is matched by it, below).
+const TexReplacement *tw_tex_replacement(uint64_t hash, int style, uint32_t w, uint32_t h);
+
+// The title opened a loading screen, Data/Load/<lang>/Load<index>.xbx
+// (vfs_io.cpp). Its picture (EA MADk, decoded by the title into a 512-wide
+// texture) has no stable hash to key a file on, so the next 512x448/512x512
+// texture uploaded under a style with assets/prompts_<style>/load/<lang>_<index>.png
+// is that picture and takes the PNG; the hash is remembered from then on.
+extern "C" void tw_tex_note_load_screen(const char *lang, int index);
 const std::vector<uint8_t> &tw_tex_compose(const TexReplacement &r, const uint32_t *argb, uint32_t w, uint32_t h);
 bool tw_tex_dump_enabled(void);
 void tw_tex_dump(uint64_t hash, uint32_t offset, uint32_t w, uint32_t h, uint32_t format, const uint32_t *argb);
