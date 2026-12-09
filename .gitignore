@@ -51,7 +51,9 @@ app/build/
 Thumbs.db
 
 # Local tool settings & session notes
-.claude/settings.local.json
+.claude/
+.claudeignore
+CLAUDE.md
 HANDOFF.md
 
 # Python

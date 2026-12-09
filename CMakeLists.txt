@@ -63,7 +63,7 @@ set(XBOXRECOMP_INCLUDE ${TW05_XBOXRECOMP_DIR}/include)
 # ---------------------------------------------------------------------------
 file(GLOB TW05_RECOMP_GEN_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/*.c)
 if(NOT TW05_RECOMP_GEN_SOURCES)
-    message(FATAL_ERROR "recomp_gen/ is empty: run the XboxRecomp pipeline first (CLAUDE.md)")
+    message(FATAL_ERROR "recomp_gen/ is empty: run the XboxRecomp lifter pipeline first")
 endif()
 add_library(tw05_recomp_gen STATIC ${TW05_RECOMP_GEN_SOURCES})
 # Generated functions src/runtime wraps: src/runtime/gen_wraps.h renames the
