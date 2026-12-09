@@ -926,7 +926,7 @@ void program_cache_init() {
     id += kFragmentStage;
     id += gles_mode() ? "es" : "core";
     id += s.es_clip ? "es-clip" : "";
-    id += "vsh-translate-2";
+    id += "vsh-translate-3";   // bump with every change to vsh_source's output
     s.bin_salt = key_hash(id.data(), id.size());
     s.bin_ok = true;
     std::fprintf(stderr, "[GFX] program binaries: %s\n", s.bin_dir.c_str());
