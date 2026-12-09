@@ -616,6 +616,11 @@ struct State {
     struct WsElem { float x0, x1, y0, y1; uint32_t tex; int mode; float kx, ky; };   // k: first draw's corner
     std::vector<WsElem> ws_prev, ws_cur;
     int ws_open = -1;
+    // The last screen-space draw's anchor when it was pinned to an edge
+    // (left or right), and the draw number it was: a vertex-program draw
+    // straight after it is a 3D piece of that HUD element (ws_follow_2d).
+    uint64_t draw_seq = 0, ws_pin_seq = ~0ull;
+    float ws_pin_a = 1.0f, ws_pin_b = 0.0f;
     GLuint pvao = 0, pvbo = 0, pibo = 0;
     StreamRing vring, iring, uring;   // vertices, indices, uniform blocks
     uint32_t ubo_lap = 0, const_lap = 0;   // uring lap the bound State / Consts blocks were written in
@@ -2413,6 +2418,12 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
             s.ws_open = static_cast<int>(s.ws_cur.size()) - 1;
         }
     }
+    if (mode == 0 || mode == 2) {
+        const WsXform &pin = mode == 0 ? left : right;
+        s.ws_pin_seq = s.draw_seq;
+        s.ws_pin_a = pin.a;
+        s.ws_pin_b = pin.b;
+    }
     switch (mode) {
     case 0: return left;
     case 2: return right;
@@ -2428,6 +2439,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
 void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     if (!b->count) return;
     const auto t_draw = std::chrono::steady_clock::now();
+    ++s.draw_seq;
     ++s.st_draws;
     ++s.fc.draws;
     s.st_tris += b->count / 3;
@@ -3482,7 +3494,9 @@ void main() {
         else
             g += "    if (w != 1.0 && p.z < u_near_z) gl_Position.z = -2.0 * abs(w);\n";
     }
-    g += R"(    if (w != 1.0) gl_Position.x *= u_ws_x;   // perspective only (see ws_scale_for)
+    // Perspective only (see ws_scale_for); the offset moves a 3D HUD piece
+    // with the 2D element it sits on (ws_follow_2d).
+    g += R"(    if (w != 1.0) gl_Position.x = gl_Position.x * u_ws_x + u_tcm[2].w * w;
     v_color = clamp(O3, 0.0, 1.0);
     v_specular = clamp(O4, 0.0, 1.0);
     v_uv = vec3(O9.xy * u_xf.xy / u_texsize, O9.w);
@@ -3590,6 +3604,13 @@ int be_draw_program(const Nv2aSurface *surf, const Nv2aBatch *b) {
     const auto t_draw = std::chrono::steady_clock::now();
     Target *t = bind_target(surf, b->state->zeta_va);
     if (!t) return 0;
+    // ws_follow_2d: right after a 2D element pinned to an edge, a program
+    // draw is a 3D piece of it (the spin arrow over the ball icon) and is
+    // narrowed about that edge, not the centre, so the two stay together.
+    // Successive program draws carry the pin on.
+    const uint64_t seq = ++s.draw_seq;
+    const bool follow = s.ws_pin_seq != ~0ull && seq == s.ws_pin_seq + 1;
+    if (follow) s.ws_pin_seq = seq;
     ++s.st_draws;
     ++s.fc.draws;
     ++s.st_vsh_draws;
@@ -3632,6 +3653,10 @@ int be_draw_program(const Nv2aSurface *surf, const Nv2aBatch *b) {
     }
     s.ubo.tcm[0][3] = static_cast<float>(s.rcdbg);
     s.ubo.tcm[1][3] = static_cast<float>(pb->dot_map & 0xFFFu);
+    // NDC offset of the pinned element's x' = a x + b (0 about the centre).
+    s.ubo.tcm[2][3] = follow && s.ubo.ff[3] != 1.0f
+                          ? s.ws_pin_a - 1.0f + 2.0f * s.ws_pin_b / static_cast<float>(t->width)
+                          : 0.0f;
     s.last_bind = b->texture ? "cached" : "none";
     const bool textured = bind_texture(b->texture);
     s.ubo.fi[0] = textured ? 1 : 0;

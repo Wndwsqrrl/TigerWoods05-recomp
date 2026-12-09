@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -208,6 +209,50 @@ XboxGamepad read_pad(SDL_Gamepad *pad) {
     return g;
 }
 
+// TW05_INPUT_HOLD=<file>: a test aid. While the file exists, port 0 also
+// holds what it lists, re-read every 10 ms: button names (A B X Y BLACK WHITE
+// LT RT UP DOWN LEFT RIGHT START BACK) and stick values (LX= LY= RX= RY=,
+// -32767..32767, +Y up). Lets a script swing and set spin where adb can only
+// tap one finger at a time.
+bool hold_file(XboxGamepad &g) {
+    static const char *path = std::getenv("TW05_INPUT_HOLD");
+    static XboxGamepad held{};
+    static bool have = false;
+    static std::chrono::steady_clock::time_point next{};
+    if (!path || !*path) return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next) {
+        next = now + std::chrono::milliseconds(10);
+        have = false;
+        held = XboxGamepad{};
+        if (std::FILE *f = std::fopen(path, "rb")) {
+            have = true;
+            char tok[32];
+            while (std::fscanf(f, "%31s", tok) == 1) {
+                static const struct { const char *n; uint16_t bit; int an; } kNames[] = {
+                    {"UP", kDpadUp, -1}, {"DOWN", kDpadDown, -1}, {"LEFT", kDpadLeft, -1},
+                    {"RIGHT", kDpadRight, -1}, {"START", kStart, -1}, {"BACK", kBack, -1},
+                    {"A", 0, kA}, {"B", 0, kB}, {"X", 0, kX}, {"Y", 0, kY}, {"BLACK", 0, kBlack},
+                    {"WHITE", 0, kWhite}, {"LT", 0, kLTrig}, {"RT", 0, kRTrig}};
+                for (const auto &n : kNames)
+                    if (std::strcmp(tok, n.n) == 0) {
+                        held.wButtons |= n.bit;
+                        if (n.an >= 0) held.bAnalogButtons[n.an] = 255;
+                    }
+                const int16_t v = static_cast<int16_t>(std::clamp(std::atoi(tok + 3), -32767, 32767));
+                if (std::strncmp(tok, "LX=", 3) == 0) held.sThumbLX = v;
+                if (std::strncmp(tok, "LY=", 3) == 0) held.sThumbLY = v;
+                if (std::strncmp(tok, "RX=", 3) == 0) held.sThumbRX = v;
+                if (std::strncmp(tok, "RY=", 3) == 0) held.sThumbRY = v;
+            }
+            std::fclose(f);
+        }
+    }
+    if (!have) return false;
+    g = held;
+    return true;
+}
+
 }  // namespace
 
 // Toolkit keyboard fallback (keyboard.c / input_map.c, MIT). Port 0 only.
@@ -268,6 +313,23 @@ extern "C" uint32_t xbox_InputGetState(uint32_t port, XboxInputState *state) {
     }
 
     if (port == 0) {
+        static uint32_t hold_packet = 0;
+        static XboxGamepad hold_last{};
+        XboxGamepad h;
+        if (hold_file(h)) {
+            if (std::memcmp(&h, &hold_last, sizeof h) != 0) {
+                hold_last = h;
+                ++hold_packet;
+            }
+            if (have_pad) {
+                xbox_InputMap_PadMerge(&state->Gamepad, &h);
+                state->dwPacketNumber += hold_packet;
+            } else {
+                state->Gamepad = h;
+                state->dwPacketNumber = hold_packet;
+                have_pad = true;
+            }
+        }
         XboxInputState kb{};
         if (xbox_InputKeyboardPoll(&kb)) {
             if (have_pad)
