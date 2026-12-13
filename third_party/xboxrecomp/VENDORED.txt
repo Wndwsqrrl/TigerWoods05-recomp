@@ -440,3 +440,9 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     run on the raster pool as programs do, and the pool takes vertices in
     64-vertex chunks from a shared counter instead of even shares, so a
     share on a phone's little core no longer holds up every batch.
+  src/kernel/nv2a_flip_hold.c (MIT): a stall whose last flip lies more than
+    XBOX_FLIP_HOLD_MAX_OWED vblanks ahead of the count (AvSetDisplayMode
+    restarts the count) paces from the count, and a hold that times out
+    leaves the last flip at the count rather than the missed target. The
+    old lead made every flip run out its 2 s timeout (0.5 flips/s) for
+    minutes after a mode set: leaving the attract demo, and at boot.

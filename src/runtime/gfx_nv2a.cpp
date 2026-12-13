@@ -19,6 +19,9 @@
 #include <SDL3/SDL.h>
 
 #include "tex_replace.h"
+#include "ui_upscale.h"
+
+#include <array>
 #include "touch_pad.h"
 
 #include <algorithm>
@@ -519,8 +522,12 @@ struct Target {
     bool pending = false, pending_bgra = false;
     bool dirty = false;   // GPU has pixels guest memory does not
     // Sampled as a texture: an intermediate render target (render-to-texture),
-    // never the image on screen (see present_target).
+    // never the image on screen (see present_target). Only while recent
+    // (sampled_flip, see sampled_now): a menu transition samples the back
+    // buffer once, and a lasting mark left the screen showing the golfer's
+    // target alone, black around it, from user select on.
     bool sampled = false;
+    uint64_t sampled_flip = 0;
     bool has_readback = false;
     uint32_t rb_check_gen = 0;   // rt_memory_unchanged: memoised per generation/readback
     uint64_t rb_check_seq = 0;
@@ -566,6 +573,10 @@ struct TexEntry {
     bool failed = false;    // the decoder rejects this texture
     uint32_t mips = 1;      // mip levels in the GL texture
     int style = 0;          // tw_tex_style() the upload was made under
+    bool scaled = false;    // uploaded through the UI upscaler
+    bool want_up = false;   // a 2D texture left unscaled while it was changing
+    uint32_t burst = 0;     // decodes in a row less than 10 flips apart
+    uint64_t dec_flip = 0;  // flip_no + 1 at the last decode
 };
 
 // A streaming buffer for per-draw data (vertices, indices, uniforms). One
@@ -615,9 +626,22 @@ struct State {
     // glyph per draw keeps the anchor of its first glyph and is classified by
     // its whole extent as last frame drew it; text and icons inside a panel
     // take the panel's anchor. ws_open: this frame's element a run extends.
-    struct WsElem { float x0, x1, y0, y1; uint32_t tex; int mode; float kx, ky; };   // k: first draw's corner
+    // k: first draw's corner; sa/sb: mode 3's x' = sa * x + sb, fixed when the
+    // element is classified so later pieces of the run share it.
+    struct WsElem { float x0, x1, y0, y1; uint32_t tex; int mode; float kx, ky, sa = 1.0f, sb = 0.0f; };
     std::vector<WsElem> ws_prev, ws_cur;
     int ws_open = -1;
+    // 3D draws into a 4:3 frame this frame, and whether last frame had a
+    // world behind its 2D (ws_scale_cpu: without one, a menu or loading
+    // screen, the 2D is kept whole and centred rather than pinned apart).
+    uint32_t ws_3d = 0;
+    bool ws_world = false;
+    bool ws_ui_seen = false;   // this frame drew a menu piece (past the backdrop)
+    bool bind_2d = false;      // the draw binding textures is screen-space 2D (not a movie)
+    bool bind_movie = false;
+    std::vector<uint32_t> ws_bg_tex;   // textures seen as a menu backdrop (ws_scale_cpu)
+    // Menu pieces in the middle that cross the centre (panels), this frame and last.
+    std::vector<std::array<float, 4>> ws_cross, ws_cross_prev;   // ... is a movie frame (a full-screen 2D quad, or Y/Cb/Cr planes)
     // The last screen-space draw's anchor when it was pinned to an edge
     // (left or right), and the draw number it was: a vertex-program draw
     // straight after it is a 3D piece of that HUD element (ws_follow_2d).
@@ -1584,6 +1608,9 @@ void bind_fbo(uint32_t va) {
     gl.glBindFramebuffer(GL_FRAMEBUFFER, it->second.fbo);
 }
 
+// Sampled as a texture this frame or the two before (Target::sampled_flip).
+bool sampled_now(const Target &t) { return t.sampled && s.flip_no - t.sampled_flip <= 2; }
+
 // Bind (creating if needed) the framebuffer for the title's colour surface.
 Target *bind_target(const Nv2aSurface *surf, uint32_t zeta_va) {
     if (!init_gl() || !surf->color_va || !surf->width || !surf->height) return nullptr;
@@ -1707,7 +1734,7 @@ Target *bind_target(const Nv2aSurface *surf, uint32_t zeta_va) {
     // Shaders map guest pixels through u_surface (guest size), so a scaled
     // viewport scales every draw.
     gl.glViewport(0, 0, static_cast<GLsizei>(t.sw), static_cast<GLsizei>(t.sh));
-    if (!t.sampled) s.present_va = surf->color_va;
+    if (!sampled_now(t)) s.present_va = surf->color_va;
     return &t;
 }
 
@@ -1909,7 +1936,12 @@ bool rt_covers(const Nv2aTexture *tex, const Target &t) {
 
 bool bind_texture(const Nv2aTexture *tex) {
     if (!tex || !tex->width || !tex->height || tex->width > 4096 || tex->height > 4096) return false;
-    if (auto rt = s.targets.find(tex->offset); rt != s.targets.end()) rt->second.sampled = true;
+    // Reading the target being drawn (feedback: a menu transition's fade
+    // over the back buffer) does not make it an off-screen texture.
+    if (auto rt = s.targets.find(tex->offset); rt != s.targets.end() && tex->offset != s.current_va) {
+        rt->second.sampled = true;
+        rt->second.sampled_flip = s.flip_no;
+    }
     // A texture at one of our render targets is that target's pixels: sample
     // the GPU copy instead of decoding guest memory (render-to-texture).
     if (auto rt = s.targets.find(tex->offset);
@@ -2040,7 +2072,10 @@ bool bind_texture(const Nv2aTexture *tex) {
             const char *v = std::getenv("TW05_GFX_TEXCACHE");
             return !(v && v[0] == '0');
         }();
-        if (reuse && e.hash == h && e.style == style && (e.decoded || e.failed)) {
+        // A 2D texture that settled after changing (a palette fade) decodes
+        // once more, now to be upscaled.
+        const bool settle = e.want_up && s.bind_2d && s.flip_no + 1 - e.dec_flip >= 10;
+        if (reuse && e.hash == h && e.style == style && (e.decoded || e.failed) && !settle) {
             e.generation = s.tex_generation;
         } else {
             e.hash = h;
@@ -2059,6 +2094,20 @@ bool bind_texture(const Nv2aTexture *tex) {
         const GLenum dxt = tex->color == 0x0C ? GL_COMPRESSED_RGBA_S3TC_DXT1
                          : tex->color == 0x0E ? GL_COMPRESSED_RGBA_S3TC_DXT3
                          : tex->color == 0x0F ? GL_COMPRESSED_RGBA_S3TC_DXT5 : 0;
+        // UI upscale (ui_upscale.h): single-level textures up to 512 drawn
+        // in screen space -- menus, lettering, HUD icons. Not mipmapped
+        // world textures, render targets (bound before this), movies, or
+        // mod replacements (below); nor one that keeps changing (a decode
+        // less than 10 flips after the last, twice running), which is
+        // upscaled once it settles.
+        e.burst = e.dec_flip && s.flip_no + 1 - e.dec_flip < 10 ? e.burst + 1 : 0;
+        e.dec_flip = s.flip_no + 1;
+        e.scaled = false;
+        const int uf = tw_ui_upscale_factor();
+        const bool ui = uf && s.bind_2d && tex->levels <= 1 && tex->width >= 8 && tex->height >= 8 &&
+                        std::max(tex->width, tex->height) <= 512;
+        const bool up = ui && e.burst < 2;
+        e.want_up = ui && !up;
         if (tw_tex_dump_enabled() && dxt && s.s3tc && nv2a_backend_decode_texture(tex, s.argb.data()))
             tw_tex_dump(e.hash, tex->offset, tex->width, tex->height, tex->color, s.argb.data());
         if (const TexReplacement *r = tw_tex_replacement(e.hash, style, tex->width, tex->height)) {
@@ -2078,7 +2127,7 @@ bool bind_texture(const Nv2aTexture *tex) {
             e.generation = s.tex_generation;
             e.decoded = true;
             s.last_bind = "replaced";
-        } else if (dxt && s.s3tc) {
+        } else if (dxt && s.s3tc && !up) {
             // The title's own mip chain follows level 0, each level whole
             // 4x4 blocks (MIPMAP_LEVELS in the format word).
             const uint32_t block = tex->color == 0x0C ? 8u : 16u;
@@ -2114,13 +2163,22 @@ bool bind_texture(const Nv2aTexture *tex) {
                 s.rgba[i * 4 + 2] = static_cast<uint8_t>(p);
                 s.rgba[i * 4 + 3] = static_cast<uint8_t>(p >> 24);
             }
-            gl.glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), static_cast<GLsizei>(tex->width),
-                            static_cast<GLsizei>(tex->height), 0, GL_RGBA, GL_UNSIGNED_BYTE, s.rgba.data());
+            if (up) {
+                const std::vector<uint8_t> &px = tw_ui_upscale(e.hash, s.rgba.data(), tex->width, tex->height, uf);
+                gl.glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8),
+                                static_cast<GLsizei>(tex->width * static_cast<uint32_t>(uf)),
+                                static_cast<GLsizei>(tex->height * static_cast<uint32_t>(uf)), 0, GL_RGBA,
+                                GL_UNSIGNED_BYTE, px.data());
+                e.scaled = true;
+            } else {
+                gl.glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), static_cast<GLsizei>(tex->width),
+                                static_cast<GLsizei>(tex->height), 0, GL_RGBA, GL_UNSIGNED_BYTE, s.rgba.data());
+            }
             // A mipmapped texture minifies through its chain (built here from
             // level 0): sampling level 0 alone turned small text on a
             // distant video board into sparkle.
             e.mips = 1;
-            if (tex->levels > 1 && !tex->pitch) {
+            if (!up && tex->levels > 1 && !tex->pitch) {
                 gl.glGenerateMipmap(GL_TEXTURE_2D);
                 uint32_t m = 1, d = std::max(tex->width, tex->height);
                 while (d > 1) { d >>= 1; ++m; }
@@ -2140,12 +2198,19 @@ bool bind_texture(const Nv2aTexture *tex) {
     }
     const bool point = ((tex->filter >> 16) & 0xFF) == 1;
     gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(e.mips - 1));
-    gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(min_filter(tex->filter, e.mips)));
-    gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(point ? GL_NEAREST : GL_LINEAR));
+    // An upscaled texture filters linearly: its edges are already shaped.
+    gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                       static_cast<GLint>(e.scaled ? GL_LINEAR : min_filter(tex->filter, e.mips)));
+    gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(point && !e.scaled ? GL_NEAREST : GL_LINEAR));
     if (s.aniso > 1)   // TEXTURE_MAX_ANISOTROPY: mipmapped, filtered textures only
         gl.glTexParameteri(GL_TEXTURE_2D, 0x84FE, e.mips > 1 && !point ? s.aniso : 1);
-    gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(wrap_mode(tex->addr_u)));
-    gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, static_cast<GLint>(wrap_mode(tex->addr_v)));
+    // A movie frame clamps: its quad overhangs the safe area by a fraction of
+    // a texel, and wrapping pulled the far edge's colours in (a white line
+    // along the top of the title movie, a red spot at the EA intro's right).
+    gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
+                       static_cast<GLint>(s.bind_movie ? GL_CLAMP_TO_EDGE : wrap_mode(tex->addr_u)));
+    gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
+                       static_cast<GLint>(s.bind_movie ? GL_CLAMP_TO_EDGE : wrap_mode(tex->addr_v)));
     set_texsize(tex->width, tex->height);
     return true;
 }
@@ -2296,6 +2361,24 @@ void apply_combiner(const Nv2aBatch *b, bool textured) {
 // Screen-space batches: ws_scale_cpu. ponytail: a vertex program's 2D
 // (w = 1) stays wide; the title culls to its own 4:3 frustum, so an object
 // just past the old edge can pop in late.
+}  // namespace
+
+// Whether a course has been drawn in the last half second (a world behind
+// the 2D: ws_world). input_sdl.cpp maps PlayStation buttons by it, since
+// the PS2 release puts some functions on other buttons in play than in the
+// menus. Set at each present; read from the input thread.
+std::atomic<bool> g_in_world{false};
+extern "C" int tw_gfx_in_world(void) { return g_in_world.load(std::memory_order_relaxed); }
+
+// How much wider than the title's 4:3 view the window shows: 1 / ws_x while
+// reframing (title_glue.cpp widens the game's culling by it).
+extern "C" float tw_gfx_view_widen(void) {
+    const float x = s.ws_x;
+    return s.widescreen && x > 0.1f && x < 1.0f ? 1.0f / x : 1.0f;
+}
+
+namespace {
+
 float ws_scale_for(const Nv2aSurface *surf) {
     if (!s.widescreen || !surf->height) return 1.0f;
     const float aspect = static_cast<float>(surf->width) / static_cast<float>(surf->height);
@@ -2342,6 +2425,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     for (uint32_t i = 0; i < b->count; ++i) {
         const Nv2aVertex &v = b->vertices[i];
         if (v.rhw != 1.0f) {   // perspective: about the target's centre, as the GPU path does
+            ++s.ws_3d;
             const float c = tw * 0.5f;
             return {k, c * (1.0f - k)};
         }
@@ -2357,12 +2441,85 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     if (rt_sampled) return {};
     const float cw = static_cast<float>(surf->width - surf->clip_x);
     const float ch = static_cast<float>(surf->height - surf->clip_y);
-    if (x1 - x0 >= cw / 3.0f && y1 - y0 >= ch / 3.0f) return {};   // a backdrop
+    const bool big = x1 - x0 >= cw / 3.0f && y1 - y0 >= ch / 3.0f;
+    // No world behind it (a menu or loading screen): the whole 2D layer is
+    // one 4:3 picture, centred over the wide backdrop. Pinning its pieces to
+    // the edges split panels built from several quads (the calendar's last
+    // columns, the records panels, the tab strips, the loading dots). The
+    // backdrop is what is drawn before the first other piece (its tiles and
+    // swirls), and anything from one edge to the other (a fade); a
+    // large piece among the menu's own (the course picture, its panel)
+    // stays with the menu.
+    // The menu's header (its title and the rule under it) and footer (the EA
+    // logo, the swoosh it sits in, the button prompts and the bar under
+    // them) reach for the window's edges as the play HUD
+    // does (below); the band between, where the panels are, stays centred.
+    if (!s.ws_world) {
+        // A backdrop texture stays one: the main menu's swirls are rotating
+        // quads whose box crosses the size test as they turn, and switched
+        // between wide and centred from frame to frame (flicker).
+        const uint32_t btex = b->texture ? b->texture->offset : 0;
+        auto &bg = s.ws_bg_tex;
+        const bool known = btex && std::find(bg.begin(), bg.end(), btex) != bg.end();
+        if (big && !s.ws_ui_seen && btex && !known) {
+            if (bg.size() >= 32) bg.erase(bg.begin());
+            bg.push_back(btex);
+        }
+        if ((x0 <= el + 8.0f && x1 >= er - 8.0f) || ((big || known) && !s.ws_ui_seen)) return {};
+        s.ws_ui_seen = true;
+        const float top = static_cast<float>(surf->clip_y), sh = ch;
+        // The tab row under the title: its dark bar and highlight rules come
+        // in halves, from a safe edge (or past it) to the centre. On the
+        // Xbox they cover the whole visible strip, so each half's outer end
+        // goes to the window's edge and its inner end stays with the
+        // centred tabs; centred whole, they stopped at the 4:3 edges and
+        // the outer tabs sat on the lighter stripe.
+        if (y0 >= top + 0.06f * sh && y1 <= top + 0.16f * sh) {
+            const float c0 = centre.a * x0 + centre.b, c1 = centre.a * x1 + centre.b;
+            if (x1 > x0 + 1.0f && x0 <= el + 12.0f && x1 >= cx - 40.0f && x1 <= cx + 12.0f) {
+                const float a = (c1 - el) / (x1 - x0);
+                return {a, el - a * x0};
+            }
+            if (x1 > x0 + 1.0f && x1 >= er - 12.0f && x0 >= cx - 12.0f && x0 <= cx + 40.0f) {
+                const float a = (er - c0) / (x1 - x0);
+                return {a, c0 - a * x0};
+            }
+            return centre;
+        }
+        // Not the tab row under the title (y 8-12%): its tabs and their
+        // highlights pinned one by one came apart. Not a panel's lower
+        // corner or rows either (they reach below 70%): only what starts
+        // below 83%, or reaches the bottom at a side edge (the logo swoosh).
+        const bool header = y1 <= top + 0.08f * sh;
+        const bool footer = y0 >= top + 0.83f * sh ||
+                            (y0 >= top + 0.70f * sh && y1 >= top + sh - 4.0f &&
+                             (x0 <= el + 8.0f || x1 >= er - 8.0f));
+        if (!header && !footer) {
+            // The middle: what crosses the centre is a panel and stays
+            // centred, and so does anything over one (its rows, the Legend
+            // Pursuit portraits on their ring). What stands free to one
+            // side (the main menu's list) goes to its edge as the HUD does,
+            // classified below, so a line keeps its first glyph's anchor.
+            if (x0 < cx - 8.0f && x1 > cx + 8.0f) {
+                if (s.ws_cross.size() < 256) s.ws_cross.push_back({x0, x1, y0, y1});
+                return centre;
+            }
+            auto over = [&](const std::vector<std::array<float, 4>> &v) {
+                for (const auto &r : v)
+                    if (x0 < r[1] && x1 > r[0] && y0 < r[3] && y1 > r[2]) return true;
+                return false;
+            };
+            if (over(s.ws_cross) || over(s.ws_cross_prev)) return centre;
+        }
+    } else if (big) {
+        return {};   // a backdrop
+    }
     const WsXform left{k, el * (1.0f - k)}, right{k, er * (1.0f - k)};
     const float band = 44.0f * (er - el) / 576.0f;   // the centre band's half width
     const uint32_t tex = b->texture ? b->texture->offset : 0;
     const float h = y1 - y0, w = x1 - x0;
     int mode = -1;   // 0 left, 1 centre, 2 right, 3 stretched between the edges
+    WsXform stretch;   // mode 3's mapping
     // The next glyph of a string, or its button icon: same row, starting where
     // the run ends. The run the last draw extended first, then this frame's
     // latest runs, since another draw can come between two pieces of a line
@@ -2384,6 +2541,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         r.y1 = std::max(r.y1, y1);
         s.ws_open = i;
         mode = r.mode;
+        stretch = {r.sa, r.sb};
         return true;
     };
     if (!extends(open))
@@ -2450,8 +2608,15 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
             const float fm = (fx0 + fx1) * 0.5f;
             mode = fm < cx - band ? 0 : fm > cx + band ? 2 : 1;
         }
+        if (mode == 3) {
+            // Between the edges over the whole run (last frame's extent), so
+            // a string's first glyph is not stretched to the string's width.
+            const float l = left.a * fx0 + left.b, rr = right.a * fx1 + right.b;
+            stretch.a = fx1 > fx0 ? (rr - l) / (fx1 - fx0) : k;
+            stretch.b = l - stretch.a * fx0;
+        }
         if (s.ws_cur.size() < 4096) {
-            s.ws_cur.push_back({x0, x1, y0, y1, tex, mode, x0, y0});
+            s.ws_cur.push_back({x0, x1, y0, y1, tex, mode, x0, y0, stretch.a, stretch.b});
             s.ws_open = static_cast<int>(s.ws_cur.size()) - 1;
         }
     }
@@ -2464,11 +2629,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     switch (mode) {
     case 0: return left;
     case 2: return right;
-    case 3: {
-        const float l = left.a * x0 + left.b, rr = right.a * x1 + right.b;
-        const float a = (rr - l) / (x1 - x0);
-        return {a, l - a * x0};
-    }
+    case 3: return stretch;
     default: return centre;
     }
 }
@@ -2492,6 +2653,21 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     // the scale is 1 / texture size. As in be_draw_program, each is bound on
     // unit 0 (bind_texture sets the texture size), moved to its own unit,
     // and stage 0 bound last.
+    s.bind_2d = b->count && b->vertices[0].rhw == 1.0f && !(b->stage_tex[1] && b->stage_tex[2]);
+    // The EA player draws its frame as one 2D quad over the whole safe
+    // area from a linear texture, or as three planes.
+    s.bind_movie = false;
+    if (b->count && b->vertices[0].rhw == 1.0f && b->texture) {
+        float mx0 = 1e30f, mx1 = -1e30f, my0 = 1e30f, my1 = -1e30f;
+        for (uint32_t i = 0; i < b->count; ++i) {
+            mx0 = std::min(mx0, b->vertices[i].x); mx1 = std::max(mx1, b->vertices[i].x);
+            my0 = std::min(my0, b->vertices[i].y); my1 = std::max(my1, b->vertices[i].y);
+        }
+        s.bind_movie = (b->stage_tex[1] && b->stage_tex[2]) ||
+                       (b->texture->pitch && mx1 - mx0 >= 0.85f * (surf->width - 2 * surf->clip_x) &&
+                        my1 - my0 >= 0.85f * (surf->height - 2 * surf->clip_y));
+    }
+    s.bind_2d = s.bind_2d && !s.bind_movie;
     for (int st = 1; st < 4; ++st) {
         float *m = s.ubo.tcm[st - 1];
         m[0] = m[1] = m[2] = 0.0f;
@@ -2675,17 +2851,42 @@ void host_present(Target &t);
 // the next golfer pass and only then swaps), and presenting the last bound
 // target showed the golfer alone, never cleared, without background or menu.
 // The frame on screen is the last target drawn that is never sampled.
+// A flip that drew no frame-sized surface (only a small off-screen pass, on
+// the menus' screen transitions) keeps the last frame shown, as the display
+// would: presenting that pass flashed black around a pixelated golfer and
+// resized the picture for a frame.
 uint32_t present_target() {
+    static uint32_t last_frame = 0;
+    auto frame_sized = [](uint32_t va) {
+        const auto it = s.targets.find(va);
+        return it != s.targets.end() && it->second.fbo && it->second.width * 4 >= 640u * 3 &&
+               it->second.height * 4 >= 480u * 3;
+    };
+    uint32_t va = s.current_va;
     if (s.present_va) {
         const auto it = s.targets.find(s.present_va);
-        if (it != s.targets.end() && it->second.fbo && !it->second.sampled) return s.present_va;
+        if (it != s.targets.end() && it->second.fbo && !sampled_now(it->second)) va = s.present_va;
     }
-    return s.current_va;
+    if (frame_sized(va)) last_frame = va;
+    else if (last_frame && frame_sized(last_frame)) va = last_frame;
+    return va;
 }
 
 void be_present_sync() {
     if (!s.ready) return;
     const uint32_t present_va = present_target();
+    {   // TW05_GFX_PRESENT_LOG=1: log each change of the surface shown.
+        static const bool plog = [] { const char *v = std::getenv("TW05_GFX_PRESENT_LOG"); return v && *v == '1'; }();
+        static uint32_t last = 0;
+        if (plog && present_va != last) {
+            const auto it = s.targets.find(present_va);
+            std::fprintf(stderr, "[GFX] flip %llu shows %08X %ux%u (last bound %08X)\n",
+                         static_cast<unsigned long long>(s.flip_no), present_va,
+                         it != s.targets.end() ? it->second.width : 0, it != s.targets.end() ? it->second.height : 0,
+                         s.current_va);
+            last = present_va;
+        }
+    }
     if (s.host_present) {
         // Straight to the window. Last frame's readbacks land in guest
         // memory now (their fences long passed); this frame's start.
@@ -3067,10 +3268,16 @@ void main() {
 constexpr const char *kPresentFs = R"(
 in vec2 v_pt;
 uniform sampler2D u_frame;
+uniform vec4 u_src;
 out vec4 o_color;
 uniform float u_alpha;   // 0: opaque frame; 1: the overlay's own alpha
 void main() {
-    vec4 c = texture(u_frame, v_pt);
+    // Filter only inside the crop: its first row blended with the row
+    // above the safe area, where a movie's quad overhangs (a white line
+    // along the top of the window).
+    vec2 ht = 0.5 / vec2(textureSize(u_frame, 0));
+    vec2 lo = min(u_src.xy, u_src.zw) + ht, hi = max(u_src.xy, u_src.zw) - ht;
+    vec4 c = texture(u_frame, clamp(v_pt, lo, hi));
     o_color = vec4(c.rgb, mix(1.0, c.a, u_alpha));
 }
 )";
@@ -3205,6 +3412,22 @@ Crop present_crop(Target &t) {
             c = {top->x0, top->y0, x1, y1};
     }
     for (auto &k : t.clips) k = {};
+    {   // Steady: a new crop takes over only once 30 frames in a row want it
+        // (a menu transition's few full-screen frames made the picture jump).
+        static Crop held{0, 0, 0, 0}, cand{0, 0, 0, 0};
+        static uint32_t held_w = 0, held_h = 0, run = 0;
+        auto same = [](const Crop &a, const Crop &b) { return a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1; };
+        if (held_w != t.width || held_h != t.height || held.x1 == 0) {
+            held = c; held_w = t.width; held_h = t.height; run = 0;
+        } else if (!same(c, held)) {
+            run = same(c, cand) ? run + 1 : 1;
+            cand = c;
+            if (run >= 30) { held = c; run = 0; }
+            else c = held;
+        } else {
+            run = 0;
+        }
+    }
     if (s.widescreen) {
         s.ws_x = static_cast<float>(c.x1 - c.x0) / static_cast<float>(c.y1 - c.y0) *
                  static_cast<float>(s.out_h) / static_cast<float>(s.out_w);
@@ -3213,6 +3436,17 @@ Crop present_crop(Target &t) {
         s.ws_prev.swap(s.ws_cur);
         s.ws_cur.clear();
         s.ws_open = -1;
+    }
+    {   // A course frame has hundreds of 3D draws; a menu's golfer or
+        // spinning ball a few dozen.
+        static uint64_t world_flip = 0;
+        s.ws_world = s.ws_3d >= 150;
+        s.ws_3d = 0;
+        s.ws_ui_seen = false;
+        s.ws_cross_prev.swap(s.ws_cross);
+        s.ws_cross.clear();
+        if (s.ws_world) world_flip = s.flip_no + 1;
+        g_in_world.store(world_flip && s.flip_no + 1 - world_flip < 30, std::memory_order_relaxed);
     }
     return c;
 }
@@ -3643,6 +3877,7 @@ void vsh_bind_attributes(const Nv2aProgramBatch *pb) {
 int be_draw_program(const Nv2aSurface *surf, const Nv2aBatch *b) {
     const Nv2aProgramBatch *pb = b->program;
     if (!pb || !s.vsh_gpu || !init_gl()) return 0;
+    s.bind_2d = s.bind_movie = false;
     uint8_t kind[16];
     for (int k = 0; k < 16; ++k) {
         const Nv2aProgramAttr &a = pb->attr[k];
@@ -3669,6 +3904,7 @@ int be_draw_program(const Nv2aSurface *surf, const Nv2aBatch *b) {
     s.ubo.surf[0] = static_cast<float>(t->width);
     s.ubo.surf[1] = static_cast<float>(t->height);
     s.ubo.ff[3] = ws_scale_for(surf);
+    ++s.ws_3d;
     note_draw_clip(*t, surf);
     // Stages 1-3 first: bind_texture works on unit 0 and the stage 0 texture
     // size, so each is bound there, moved to its own unit, and stage 0 last.

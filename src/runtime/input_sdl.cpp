@@ -20,6 +20,9 @@
 
 #include <SDL3/SDL.h>
 
+#include "tex_replace.h"
+
+extern "C" int tw_gfx_in_world(void);   // gfx_nv2a.cpp
 #include "touch_pad.h"
 
 #include <algorithm>
@@ -194,11 +197,20 @@ XboxGamepad read_pad(SDL_Gamepad *pad) {
     if (btn(SDL_GAMEPAD_BUTTON_RIGHT_STICK)) g.wButtons |= kRightThumb;
 
     g.bAnalogButtons[kA] = analog(SDL_GAMEPAD_BUTTON_SOUTH);
-    g.bAnalogButtons[kB] = analog(SDL_GAMEPAD_BUTTON_EAST);
+    // Under PlayStation prompts the buttons follow the PS2 release, which
+    // does not map the Xbox one's functions the same way everywhere:
+    //   menus:   Back (B) is Triangle, GameFace (Y) is Circle, the tabs
+    //            (White/Black) are L1/R1;
+    //   in play: zoom out (B) is Circle, spin (Black) is L1, White is R1.
+    // "In play" is a course drawn in the last half second (tw_gfx_in_world).
+    const bool ps = tw_tex_style() == 1;
+    const bool menu_ps = ps && !tw_gfx_in_world();
+    const bool play_ps = ps && !menu_ps;
+    g.bAnalogButtons[kB] = analog(menu_ps ? SDL_GAMEPAD_BUTTON_NORTH : SDL_GAMEPAD_BUTTON_EAST);
     g.bAnalogButtons[kX] = analog(SDL_GAMEPAD_BUTTON_WEST);
-    g.bAnalogButtons[kY] = analog(SDL_GAMEPAD_BUTTON_NORTH);
-    g.bAnalogButtons[kBlack] = analog(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-    g.bAnalogButtons[kWhite] = analog(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    g.bAnalogButtons[kY] = analog(menu_ps ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_NORTH);
+    g.bAnalogButtons[kBlack] = analog(play_ps ? SDL_GAMEPAD_BUTTON_LEFT_SHOULDER : SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    g.bAnalogButtons[kWhite] = analog(play_ps ? SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER : SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
     g.bAnalogButtons[kLTrig] = trigger_to_byte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
     g.bAnalogButtons[kRTrig] = trigger_to_byte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
 

@@ -32,4 +32,11 @@ void (sub_00265801)(void);
 #define TW05_WRAP_0008DD60_ (sub_0008DD60)()
 void (sub_0008DD60)(void);
 
+/* sub_0008E170 (recomp_0008.c): a view's frustum; its side planes are
+ * widened to the window's shape afterwards. */
+#define sub_0008E170(x) TW05_WRAP_0008E170_##x
+#define TW05_WRAP_0008E170_void sub_0008E170_gen(void)
+#define TW05_WRAP_0008E170_ (sub_0008E170)()
+void (sub_0008E170)(void);
+
 #endif

@@ -14,10 +14,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
@@ -244,6 +246,54 @@ extern "C" void sub_0008DD60(void) {
         }
     }
     sub_0008DD60_gen();
+}
+
+// sub_0008E170 (cdecl, the view object at [esp+4]) builds the view's frustum
+// from the camera's field of view: +0x330 the horizontal half-width as a
+// tangent, and from it the side planes' normal, +0x338 = t / sqrt(1 + t^2)
+// and +0x340 = 1 / sqrt(1 + t^2), which the object culler (sub_0017AA00)
+// tests each bounding sphere against. That is a 4:3 view; the GPU back end
+// shows a wider one (the 3D narrowed by ws_x in 16:9), so objects past the
+// 4:3 edge were culled while on screen and popped in as the camera turned.
+// The half-width is widened by the window's 1 / ws_x (plus a margin) and
+// the planes rebuilt from it; the projection comes from other fields and is
+// unchanged. Objects past the view's far distance (+0x32C) are a separate
+// matter, untouched here.
+// TW05_CULL_WIDEN: 0 off, or a factor to use instead.
+extern "C" float tw_gfx_view_widen(void);   // gfx_nv2a.cpp
+extern "C" void sub_0008E170_gen(void);
+extern "C" void sub_0008E170(void) {
+    const uint32_t view = guest_word(g_esp + 4);
+    sub_0008E170_gen();
+    static const float forced = [] {
+        const char *v = std::getenv("TW05_CULL_WIDEN");
+        return v && *v ? static_cast<float>(std::atof(v)) : -1.0f;
+    }();
+    // TW05_CULL_WIDEN_OFF=<file>: off while that file exists (A/B in one run).
+    static const char *off_flag = std::getenv("TW05_CULL_WIDEN_OFF");
+    static uint32_t calls = 0;
+    static bool off = false;
+    if (off_flag && calls++ % 16 == 0) {
+        std::FILE *f = std::fopen(off_flag, "rb");
+        off = f != nullptr;
+        if (f) std::fclose(f);
+    }
+    if (off) return;
+    // Half again past the window's edge: many objects' bounding spheres
+    // (trees above all) are smaller than what they draw, so a canopy still
+    // popped in at the edge while aiming. On the Xbox the TV's overscan hid
+    // most of that; the cost here is a few dozen more draws (fps unchanged).
+    constexpr float kMargin = 1.5f;
+    const float widen = forced >= 0.0f ? forced : tw_gfx_view_widen() * kMargin;
+    if (!(widen > 1.0f) || !guest_ram(view)) return;
+    auto get = [](uint32_t va) { const uint32_t u = guest_word(va); float f; std::memcpy(&f, &u, 4); return f; };
+    auto put = [](uint32_t va, float f) { uint32_t u; std::memcpy(&u, &f, 4); guest_word(va) = u; };
+    const float t = get(view + 0x330) * widen;
+    if (!(t > 0.0f && t < 1e6f)) return;
+    const float inv = 1.0f / std::sqrt(1.0f + t * t);
+    put(view + 0x330, t);
+    put(view + 0x338, t * inv);
+    put(view + 0x340, inv);
 }
 
 // XAPI XInputGetCapabilities (sub_00265801, stdcall: hDevice [esp+4],

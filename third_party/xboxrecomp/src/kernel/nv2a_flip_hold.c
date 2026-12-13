@@ -57,6 +57,13 @@ int xbox_FlipHoldStall(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
     h->swap_immediate = 0;
     h->iv[interval < 3 ? interval : 3]++;
 
+    /* The count went back (AvSetDisplayMode restarts it) or the last flip
+     * is otherwise far ahead of it: start over from the count. Kept, the
+     * old lead made every flip run out its timeout (2 s, 0.5 flips/s) for
+     * minutes after a mode set -- leaving the attract demo, at boot. */
+    if (h->have_last && (int32_t)(h->last_flip - count) > XBOX_FLIP_HOLD_MAX_OWED)
+        h->last_flip = count;
+
     if (!interval || !h->have_last || !clock_ok) {
         if (!clock_ok)
             h->unclocked++;
@@ -121,6 +128,9 @@ int xbox_FlipHoldPoll(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
         else
             h->clock_stops++;
         release(h, now_ns, 1);
+        /* The target was wrong; the next flip paces from the count. */
+        if ((int32_t)(count - h->last_flip) < 0)
+            h->last_flip = count;
         return 0;
     }
     return 1;
