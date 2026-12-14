@@ -76,10 +76,6 @@ void (sub_00232C22)(void);
 #define TW05_WRAP_00233095_void sub_00233095_gen(void)
 #define TW05_WRAP_00233095_ (sub_00233095)()
 void (sub_00233095)(void);
-#define sub_00251063(x) TW05_WRAP_00251063_##x
-#define TW05_WRAP_00251063_void sub_00251063_gen(void)
-#define TW05_WRAP_00251063_ (sub_00251063)()
-void (sub_00251063)(void);
 #define sub_00251068(x) TW05_WRAP_00251068_##x
 #define TW05_WRAP_00251068_void sub_00251068_gen(void)
 #define TW05_WRAP_00251068_ (sub_00251068)()

@@ -41,6 +41,41 @@ header, then the body: `KEY=value` lines separated by `\n`, ending in `\0`.
 The title then `recv`s 12 bytes (a reply header) and, with none, closes the
 socket and retries ("Signing in to EA Sports Online...").
 
+## Built-in stand-in (`TW05_EA=1`)
+
+The virtual sockets answer the protocol in-process
+(`src/runtime/xonline_signin.cpp`, `ea_handle`). With it Play Online reaches
+the **Online Main Menu**. The full sign-in, title -> stand-in:
+
+| Socket | Message | Title sends | Stand-in answers |
+|---|---|---|---|
+| 20210 | `@tic` | `RC4+MD5-V2` | nothing |
+| 20210 | `@dir` | MAC, SKU, VERS, FROM, LANG | `ADDR=10.0.0.1 PORT=10901 SESS=1 MASK=...` |
+| 10901 | `addr` | `ADDR=10.0.0.1 PORT=20000` | empty success |
+| | `skey` | `SKEY=$5075626c6963204b6579` ("Public Key") | empty success |
+| | `news` | `NAME=7 LANG=en` | empty success |
+| | `sele` | `ROOMS=1 GAMES=1 USERS=1 MESGS=1 MYGAME=1` | empty success |
+| | `auth` | MAC, SKU, VERS, `GTAG`, `XUID`, `MID`, `PASS=$`, `MASK=1` | `NAME PERSONAS LAST SINCE ADDR TOS GTAG` |
+| | `pers` | `GTAG XUID MID MAC` | `PERS LAST PLAST LKEY` |
+| | `cusr` | `CMD=myrnk`, `CMD=tfrst` (EA Sports queries) | status `ndat` (no data) |
+| | `chal` | `PERS=*` | empty success |
+| | `AUTH` | `PROD="Tiger 2005" VERS=1.0 USER=/XBL/TIGER-CONSOLE-2005/ntsc` (EA Messenger) | empty success |
+| | `EPGT` | `LRSC=XBL ID=4` | empty success |
+| | `RGET` | `LIST=B` / `LIST=I` (buddy / ignore lists) | empty success |
+| | `PSET` | presence: `SHOW=CHAT STAT=... SESS=...` | empty success |
+
+Replies use the request's command, status 0 and a `KEY=value` body. What
+the handlers need, learned from crashes:
+
+- `pers`: `_PersCallback` parses `LAST` / `PLAST` as `%u.%u.%u %u:%u:%u` and
+  converts the date; missing, it used uninitialised values. `STAT` (stats,
+  `!`-terminated) and `EX-GAME` are optional (warnings only).
+- `cusr`: the body is the query's own data, not `KEY=value` lines (`tfrst`'s
+  `_RankListRangesCallback` sscanfs six integers). A non-zero status takes
+  each handler's no-data path.
+- `@tic`: no reply; the stream stayed plain text through the whole sign-in,
+  so the RC4 offer is not taken up without one.
+
 ## Next
 
 - In EA's lobby protocol the `@dir` reply carries the lobby server's

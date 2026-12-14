@@ -16,6 +16,7 @@
 //
 // TW05_LIVE=0 restores the lifted calls. RECOMP_P2P_NAME sets the gamertag
 // (15 characters at most). TW05_LIVE_TRACE=1 logs each call.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -229,11 +230,22 @@ constexpr uint32_t kVSockSize = 0x400;
 uint32_t g_vsock_va[kVSockMax] = {};
 bool g_vsock_open[kVSockMax] = {};
 uint32_t g_vsock_peer[kVSockMax][2] = {};   // sockaddr_in words 0 (family, port) and 1 (address)
+std::string g_vsock_tx[kVSockMax];          // bytes sent, not yet a whole message
+std::string g_vsock_rx[kVSockMax];          // the stand-in's replies, not yet received
 
-bool ea_capture() {
-    static const bool on = [] { const char *v = std::getenv("TW05_EA_CAPTURE"); return v && v[0] == '1'; }();
+// TW05_EA=1: the built-in stand-in answers the lobby protocol on the virtual
+// sockets (docs/phase5_ea_online.md); TW05_EA_CAPTURE=1 only records.
+bool ea_server() {
+    static const bool on = [] { const char *v = std::getenv("TW05_EA"); return v && v[0] == '1'; }();
     return on && config().on;
 }
+bool ea_capture() {
+    static const bool on = [] { const char *v = std::getenv("TW05_EA_CAPTURE"); return v && v[0] == '1'; }();
+    return (on || ea_server()) && config().on;
+}
+// The title reads WSAGetLastError after a SOCKET_ERROR; for a virtual socket
+// it is ours (WSAEWOULDBLOCK when recv found nothing), once.
+thread_local uint32_t g_wsa_error = 0;
 int vsock_index(uint32_t s) {
     for (uint32_t i = 0; i < kVSockMax; ++i)
         if (g_vsock_open[i] && g_vsock_va[i] == s) return static_cast<int>(i);
@@ -263,6 +275,77 @@ void ea_log_bytes(const char *what, uint32_t s, uint32_t buf, uint32_t len) {
     if (f) { std::fwrite(guest(buf), 1, len, f); std::fflush(f); }
 }
 
+// --- the stand-in -----------------------------------------------------------
+// A lobby message: 4-byte command, 4-byte status (big-endian, 0 = success),
+// 4-byte big-endian length of the whole message, then KEY=value lines and a
+// terminating NUL.
+std::string ea_msg(const char cmd[4], const std::string &body, uint32_t status = 0) {
+    std::string m(cmd, 4);
+    const uint32_t len = static_cast<uint32_t>(12 + body.size() + 1);
+    for (int s = 24; s >= 0; s -= 8) m += static_cast<char>((status >> s) & 0xFF);
+    for (int s = 24; s >= 0; s -= 8) m += static_cast<char>((len >> s) & 0xFF);
+    m += body;
+    m += '\0';
+    return m;
+}
+
+constexpr uint16_t kLobbyPort = 10901;
+
+// One whole message from the title on socket i; replies go to g_vsock_rx[i].
+void ea_handle(int i, const std::string &cmd, const std::string &body) {
+    std::string printable;
+    for (char c : body) printable += c == '\n' ? '|' : (c >= 0x20 && c < 0x7F ? c : '.');
+    std::fprintf(stderr, "[EA] <- %s %s\n", cmd.c_str(), printable.c_str());
+    std::string reply;
+    if (cmd == "@tic") {
+        return;   // the cipher offer: no answer (the title sends @dir straight after)
+    } else if (cmd == "@dir") {
+        // The directory points at the lobby server: the stand-in again.
+        reply = ea_msg("@dir", "ADDR=10.0.0.1\nPORT=" + std::to_string(kLobbyPort) +
+                                   "\nSESS=1\nMASK=0295f3f70ecb1757cd7001b9a7a5ac13\n");
+    } else if (cmd == "auth") {
+        // The account: its name, personas and last sign-in.
+        const std::string &n = config().name;
+        reply = ea_msg("auth", "NAME=" + n + "\nPERSONAS=" + n + "\nLAST=2004.9.20 12:0:0\nSINCE=2004.9.20 12:0:0\n"
+                               "ADDR=10.0.0.1\nTOS=1\nGTAG=" + n + "\n");
+    } else if (cmd == "pers") {
+        // _PersCallback parses LAST / PLAST as "%u.%u.%u %u:%u:%u" and
+        // converts the date: without them it used uninitialised values and
+        // crashed. STAT (stats, "!"-terminated) and EX-GAME it can do without.
+        const std::string &n = config().name;
+        reply = ea_msg("pers", "PERS=" + n + "\nLAST=2004.9.20 12:0:0\nPLAST=2004.9.20 12:0:0\nLKEY=$0\n");
+    } else if (cmd == "cusr") {
+        // EA Sports queries (CMD=myrnk, tfrst, ...): the reply's body is the
+        // query's own data, not KEY=value lines (tfrst's handler sscanfs six
+        // integers from it; an empty body left them uninitialised and the
+        // title crashed on them). Until each is served, a failure status:
+        // every handler has a no-data path for it.
+        reply = ea_msg("cusr", "", 0x6E646174u);   // "ndat"
+    } else {
+        // Not yet known: success with no fields, so the next message shows.
+        reply = ea_msg(cmd.c_str(), "");
+    }
+    std::string shown;
+    for (size_t k = 12; k + 1 < reply.size(); ++k) shown += reply[k] == '\n' ? '|' : reply[k];
+    std::fprintf(stderr, "[EA] -> %.4s %s\n", reply.c_str(), shown.c_str());
+    g_vsock_rx[i] += reply;
+}
+
+void ea_feed(int i, uint32_t buf, uint32_t len) {
+    g_vsock_tx[i].append(reinterpret_cast<const char *>(guest(buf)), len);
+    std::string &t = g_vsock_tx[i];
+    while (t.size() >= 12) {
+        const uint32_t n = (static_cast<uint8_t>(t[8]) << 24) | (static_cast<uint8_t>(t[9]) << 16) |
+                           (static_cast<uint8_t>(t[10]) << 8) | static_cast<uint8_t>(t[11]);
+        if (n < 12 || n > 0x10000) { t.clear(); break; }   // not lobby framing
+        if (t.size() < n) break;
+        std::string body = t.substr(12, n - 12);
+        while (!body.empty() && body.back() == '\0') body.pop_back();
+        ea_handle(i, t.substr(0, 4), body);
+        t.erase(0, n);
+    }
+}
+
 // socket(af, type, protocol): SOCK_STREAM becomes virtual.
 bool on_socket(const uint32_t *a, uint32_t &ret) {
     if (!ea_capture() || a[1] != 1) return false;
@@ -271,6 +354,8 @@ bool on_socket(const uint32_t *a, uint32_t &ret) {
             if (!g_vsock_va[i]) g_vsock_va[i] = xbox_ContiguousAlloc(kVSockSize, 16);
             if (!g_vsock_va[i]) return false;
             std::memset(guest(g_vsock_va[i]), 0, kVSockSize);
+            g_vsock_tx[i].clear();
+            g_vsock_rx[i].clear();
             g_vsock_open[i] = true;
             ret = g_vsock_va[i];
             std::fprintf(stderr, "[EA] socket(%u, %u, %u) -> virtual %X\n", a[0], a[1], a[2], ret);
@@ -294,7 +379,8 @@ bool on_shutdown(const uint32_t *a, uint32_t &ret) {
 // ioctlsocket(s, cmd, argp): FIONBIO accepted, FIONREAD reports nothing pending.
 bool on_ioctlsocket(const uint32_t *a, uint32_t &ret) {
     if (!vsock(a[0])) return false;
-    if (a[1] == 0x4004667Fu && a[2]) wr32(a[2], 0);   // FIONREAD
+    if (a[1] == 0x4004667Fu && a[2])                   // FIONREAD
+        wr32(a[2], static_cast<uint32_t>(g_vsock_rx[vsock_index(a[0])].size()));
     ret = 0;
     return true;
 }
@@ -354,7 +440,16 @@ bool on_select(const uint32_t *a, uint32_t &ret) {
     }
     if (!any) return false;
     uint32_t ready = 0;
-    if (a[1]) wr32(a[1], 0);                 // nothing to read
+    if (a[1]) {                              // readable: a reply is waiting
+        const uint32_t n = rd32(a[1]);
+        uint32_t keep = 0;
+        for (uint32_t k = 0; k < n && k < 64; ++k) {
+            const uint32_t s = rd32(a[1] + 4 + 4 * k);
+            if (!g_vsock_rx[vsock_index(s)].empty()) wr32(a[1] + 4 + 4 * keep++, s);
+        }
+        wr32(a[1], keep);
+        ready += keep;
+    }
     if (a[2]) ready += rd32(a[2]);           // always writable
     if (a[3]) wr32(a[3], 0);                 // no errors
     ret = ready;
@@ -364,14 +459,31 @@ bool on_select(const uint32_t *a, uint32_t &ret) {
 bool on_send(const uint32_t *a, uint32_t &ret) {
     if (!vsock(a[0])) return false;
     ea_log_bytes("send", a[0], a[1], a[2]);
+    if (ea_server()) ea_feed(vsock_index(a[0]), a[1], a[2]);
     ret = a[2];
     return true;
 }
-// recv(s, buf, len, flags): no reply yet; SOCKET_ERROR, the title's
-// WSAGetLastError (lifted) decides what it makes of it.
+// recv(s, buf, len, flags): the stand-in's queued reply, or SOCKET_ERROR with
+// WSAEWOULDBLOCK.
 bool on_recv(const uint32_t *a, uint32_t &ret) {
     if (!vsock(a[0])) return false;
-    ret = 0xFFFFFFFFu;
+    std::string &q = g_vsock_rx[vsock_index(a[0])];
+    if (q.empty()) {
+        g_wsa_error = 10035;   // WSAEWOULDBLOCK
+        ret = 0xFFFFFFFFu;
+        return true;
+    }
+    const uint32_t n = std::min<uint32_t>(a[2], static_cast<uint32_t>(q.size()));
+    std::memcpy(guest(a[1]), q.data(), n);
+    q.erase(0, n);
+    ret = n;
+    return true;
+}
+// WSAGetLastError(): ours after a virtual SOCKET_ERROR, else the lifted one.
+bool on_wsa_get_last_error(const uint32_t *, uint32_t &ret) {
+    if (!g_wsa_error) return false;
+    ret = g_wsa_error;
+    g_wsa_error = 0;
     return true;
 }
 
@@ -459,5 +571,6 @@ LIVE_WRAP(00253491, 3, "connect", on_connect)
 LIVE_WRAP(002534B2, 5, "select", on_select)
 LIVE_WRAP(002534DB, 4, "recv", on_recv)
 LIVE_WRAP(00253504, 4, "send", on_send)
+LIVE_WRAP(00251063, 0, "WSAGetLastError", on_wsa_get_last_error)
 LIVE_WRAP(001EDE09, 0, "XNetGetEthernetLinkStatus", on_ethernet_link_status)
 LIVE_WRAP(0025342A, 1, "XNetGetTitleXnAddr", on_get_title_xnaddr)

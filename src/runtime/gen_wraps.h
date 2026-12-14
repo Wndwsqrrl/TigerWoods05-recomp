@@ -154,6 +154,10 @@ void (sub_00253504)(void);
 #define TW05_WRAP_0025347B_void sub_0025347B_gen(void)
 #define TW05_WRAP_0025347B_ (sub_0025347B)()
 void (sub_0025347B)(void);
+#define sub_00251063(x) TW05_WRAP_00251063_##x
+#define TW05_WRAP_00251063_void sub_00251063_gen(void)
+#define TW05_WRAP_00251063_ (sub_00251063)()
+void (sub_00251063)(void);
 /* The title's other XOnline / XNet entry points: traced, not answered. */
 #include "live_trace_wraps.h"
 
