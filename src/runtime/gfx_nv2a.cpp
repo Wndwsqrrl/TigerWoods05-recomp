@@ -2944,6 +2944,19 @@ uint32_t present_target() {
     const bool drew = s.render_seq != last_seq;
     last_seq = s.render_seq;
     if (!drew && last_frame && frame_sized(last_frame)) return last_frame;
+    // A loading screen over a scene that is still drawn: leaving the demo,
+    // the title kept rendering the course (its textures already reused by
+    // the load, so a blue sky and a mosaic) into one buffer while the
+    // loading screen went to the other, and the two alternated every flip.
+    // A real cut never swaps 2D and 3D frames on every flip, so while they
+    // alternate the 3D ones are dropped and the last 2D frame stays up.
+    static uint32_t hist = 0, flat_frame = 0;
+    const bool world = s.ws_3d >= 150;
+    hist = (hist << 1) | (world ? 1u : 0u);
+    const bool alternating = (hist & 0xFu) == 0xAu || (hist & 0xFu) == 0x5u;
+    if (!world && frame_sized(s.present_va ? s.present_va : s.current_va))
+        flat_frame = s.present_va ? s.present_va : s.current_va;
+    if (world && alternating && flat_frame && frame_sized(flat_frame)) return flat_frame;
     uint32_t va = s.current_va;
     if (s.present_va) {
         const auto it = s.targets.find(s.present_va);
