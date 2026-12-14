@@ -651,6 +651,7 @@ struct State {
     struct { bool valid = false; float u0, u1, v0, v1; } fb_uv;
     uint64_t st_fb_partial = 0, st_fb_pixels = 0;
     uint64_t draw_seq = 0, ws_pin_seq = ~0ull;
+    uint64_t render_seq = 0;   // draws and clears: a flip without either drew nothing
     float ws_pin_a = 1.0f, ws_pin_b = 0.0f;
     GLuint pvao = 0, pvbo = 0, pibo = 0;
     StreamRing vring, iring, uring;   // vertices, indices, uniform blocks
@@ -2271,6 +2272,7 @@ bool bind_cube(const Nv2aTexture *tex, uint32_t stride, GLenum unit) {
 // ---------------------------------------------------------------------------
 void be_clear(const Nv2aSurface *surf, const Nv2aRenderState *rs, uint32_t flags, uint32_t argb,
               uint32_t zstencil) {
+    ++s.render_seq;
     if (s.trace_active)
         std::fprintf(stderr, "[GFXTRACE] clear %02X surf %08X %ux%u pitch %u fmt %u argb %08X zeta %08X rect %u %u,%u-%u,%u\n",
                      flags, surf->color_va, surf->width, surf->height, surf->pitch, surf->bytes_per_pixel, argb, rs->zeta_va,
@@ -2506,7 +2508,10 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
             // A panel (tall) across the centre: the middle of this screen is
             // one centred block. A row bar across it (the highlighted main
             // menu row) is not a panel.
-            if (x0 < cx - 8.0f && x1 > cx + 8.0f && y1 - y0 >= 0.15f * sh) {
+            // Centred, it is a panel whatever its height (the short "Loading...
+            // Please Wait" box): a highlighted row leans to its list's side.
+            if (x0 < cx - 8.0f && x1 > cx + 8.0f &&
+                (y1 - y0 >= 0.15f * sh || std::fabs((x0 + x1) * 0.5f - cx) < 0.12f * (er - el))) {
                 if (s.ws_cross.size() < 256) s.ws_cross.push_back({x0, x1, y0, y1});
                 return centre;
             }
@@ -2661,6 +2666,7 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     if (!b->count) return;
     const auto t_draw = std::chrono::steady_clock::now();
     ++s.draw_seq;
+    ++s.render_seq;
     ++s.st_draws;
     ++s.fc.draws;
     s.st_tris += b->count / 3;
@@ -2756,6 +2762,10 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
         std::fprintf(stderr, "[GFXTRACE]   box %.1f..%.1f x %.1f..%.1f z %g..%g %s stages %d%d%d ws %.3f %+.3f\n", bx0, bx1,
                      by0, by1, zmin, zmax, flat ? "2d" : "3d", b->stage_tex[1] != nullptr, b->stage_tex[2] != nullptr,
                      b->stage_tex[3] != nullptr, s.ubo.ff[3], s.ubo.tcm[2][3]);
+        for (int st = 1; st < 4; ++st)
+            if (const Nv2aTexture *x = b->stage_tex[st])
+                std::fprintf(stderr, "[GFXTRACE]   stage %d @%08X %ux%u fmt 0x%02X pitch %u\n", st, x->offset, x->width,
+                             x->height, x->color, x->pitch);
         // TW05_GFX_TRACE_VERTS=<draw #>: also list that draw's vertices.
         static const char *tv = std::getenv("TW05_GFX_TRACE_VERTS");
         if (tv && std::strtoul(tv, nullptr, 0) == s.trace_n - 1)
@@ -2885,6 +2895,15 @@ uint32_t present_target() {
         return it != s.targets.end() && it->second.fbo && it->second.width * 4 >= 640u * 3 &&
                it->second.height * 4 >= 480u * 3;
     };
+    // A flip with nothing drawn since the last one shows the last frame
+    // again. The swap still rotated the back buffer, and presenting that
+    // put up whatever it held: leaving the attract demo, the loading
+    // screen flipped empty frames between its own, and the old demo course
+    // (its textures already reused by the load) flashed every other frame.
+    static uint64_t last_seq = 0;
+    const bool drew = s.render_seq != last_seq;
+    last_seq = s.render_seq;
+    if (!drew && last_frame && frame_sized(last_frame)) return last_frame;
     uint32_t va = s.current_va;
     if (s.present_va) {
         const auto it = s.targets.find(s.present_va);
@@ -3918,6 +3937,7 @@ int be_draw_program(const Nv2aSurface *surf, const Nv2aBatch *b) {
     // narrowed about that edge, not the centre, so the two stay together.
     // Successive program draws carry the pin on.
     const uint64_t seq = ++s.draw_seq;
+    ++s.render_seq;
     const bool follow = s.ws_pin_seq != ~0ull && seq == s.ws_pin_seq + 1;
     if (follow) s.ws_pin_seq = seq;
     ++s.st_draws;
