@@ -158,6 +158,14 @@ void (sub_0025347B)(void);
 #define TW05_WRAP_00251063_void sub_00251063_gen(void)
 #define TW05_WRAP_00251063_ (sub_00251063)()
 void (sub_00251063)(void);
+#define sub_00232B63(x) TW05_WRAP_00232B63_##x
+#define TW05_WRAP_00232B63_void sub_00232B63_gen(void)
+#define TW05_WRAP_00232B63_ (sub_00232B63)()
+void (sub_00232B63)(void);
+#define sub_00232B6E(x) TW05_WRAP_00232B6E_##x
+#define TW05_WRAP_00232B6E_void sub_00232B6E_gen(void)
+#define TW05_WRAP_00232B6E_ (sub_00232B6E)()
+void (sub_00232B6E)(void);
 /* The title's other XOnline / XNet entry points: traced, not answered. */
 #include "live_trace_wraps.h"
 

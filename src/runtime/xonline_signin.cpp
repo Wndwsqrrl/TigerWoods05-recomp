@@ -44,6 +44,10 @@ constexpr uint32_t kUserName = 0x0C;
 constexpr uint32_t kGamertagMax = 15;
 constexpr uint32_t kLogonSlots = 4;
 constexpr uint32_t kTaskLogon = 0xB21D0001;   // a handle no real task has
+constexpr uint32_t kTaskFriends = 0xB21D0002;
+constexpr uint32_t kTaskMutelist = 0xB21D0003;
+constexpr uint32_t XONLINETASK_S_RUNNING = 0;
+bool fake_task(uint32_t t) { return t == kTaskLogon || t == kTaskFriends || t == kTaskMutelist; }
 
 uint8_t *guest(uint32_t va) { return reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(g_xbox_mem_offset) + va); }
 uint32_t rd32(uint32_t va) { uint32_t v; std::memcpy(&v, guest(va), 4); return v; }
@@ -130,17 +134,32 @@ bool on_get_logon_users(const uint32_t *, uint32_t &ret) {
     return true;
 }
 
-// XOnlineTaskContinue(hTask)
+// XOnlineTaskContinue(hTask): logon stays connected; the friends and mute
+// list services keep running for as long as they are open.
 bool on_task_continue(const uint32_t *a, uint32_t &ret) {
-    if (a[0] != kTaskLogon) return false;
-    ret = XONLINE_S_LOGON_CONNECTION_ESTABLISHED;
+    if (!fake_task(a[0])) return false;
+    ret = a[0] == kTaskLogon ? XONLINE_S_LOGON_CONNECTION_ESTABLISHED : XONLINETASK_S_RUNNING;
     return true;
 }
 
 // XOnlineTaskClose(hTask)
 bool on_task_close(const uint32_t *a, uint32_t &ret) {
-    if (a[0] != kTaskLogon) return false;
-    g_logged_on = false;
+    if (!fake_task(a[0])) return false;
+    if (a[0] == kTaskLogon) g_logged_on = false;
+    ret = S_OK_;
+    return true;
+}
+
+// 0x232B63 XOnlineFriendsStartup(hEvent, phTask) and 0x232B6E (the mute
+// list's startup, hEvent, ?, phTask): the online menu starts both; failed
+// ("XOnlineFriendsStartup returned FAILURE") it gave up on its services.
+bool on_friends_startup(const uint32_t *a, uint32_t &ret) {
+    if (a[1]) wr32(a[1], kTaskFriends);
+    ret = S_OK_;
+    return true;
+}
+bool on_mutelist_startup(const uint32_t *a, uint32_t &ret) {
+    if (a[2]) wr32(a[2], kTaskMutelist);
     ret = S_OK_;
     return true;
 }
@@ -314,6 +333,10 @@ void ea_handle(int i, const std::string &cmd, const std::string &body) {
         // crashed. STAT (stats, "!"-terminated) and EX-GAME it can do without.
         const std::string &n = config().name;
         reply = ea_msg("pers", "PERS=" + n + "\nLAST=2004.9.20 12:0:0\nPLAST=2004.9.20 12:0:0\nLKEY=$0\n");
+    } else if (cmd == "gsea") {
+        // Game search (Quick Play, START COUNT ASYNC): none open. An empty
+        // success left the title waiting for asynchronous results.
+        reply = ea_msg("gsea", "COUNT=0\n");
     } else if (cmd == "cusr") {
         // EA Sports queries (CMD=myrnk, tfrst, ...): the reply's body is the
         // query's own data, not KEY=value lines (tfrst's handler sscanfs six
@@ -554,6 +577,8 @@ LIVE_WRAP(00232ADB, 0, "XOnlineGetLogonUsers", on_get_logon_users)
 LIVE_WRAP(00232AA0, 1, "XOnlineTaskContinue", on_task_continue)
 LIVE_WRAP(00232AAB, 1, "XOnlineTaskClose", on_task_close)
 LIVE_WRAP(00232AE6, 2, "XOnlineGetServiceInfo", on_get_service_info)
+LIVE_WRAP(00232B63, 2, "XOnlineFriendsStartup", on_friends_startup)
+LIVE_WRAP(00232B6E, 3, "XOnlineMutelistStartup", on_mutelist_startup)
 LIVE_WRAP(00232B2B, 3, "XOnlineGetLogonKey", on_get_logon_key)
 LIVE_WRAP(002533A5, 2, "XNetRegisterKey", on_xnet_ok)
 LIVE_WRAP(002533B0, 1, "XNetUnregisterKey", on_xnet_ok)

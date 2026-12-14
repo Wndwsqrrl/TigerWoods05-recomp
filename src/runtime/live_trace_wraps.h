@@ -16,14 +16,6 @@ void (sub_00232B07)(void);
 #define TW05_WRAP_00232B36_void sub_00232B36_gen(void)
 #define TW05_WRAP_00232B36_ (sub_00232B36)()
 void (sub_00232B36)(void);
-#define sub_00232B63(x) TW05_WRAP_00232B63_##x
-#define TW05_WRAP_00232B63_void sub_00232B63_gen(void)
-#define TW05_WRAP_00232B63_ (sub_00232B63)()
-void (sub_00232B63)(void);
-#define sub_00232B6E(x) TW05_WRAP_00232B6E_##x
-#define TW05_WRAP_00232B6E_void sub_00232B6E_gen(void)
-#define TW05_WRAP_00232B6E_ (sub_00232B6E)()
-void (sub_00232B6E)(void);
 #define sub_00232B79(x) TW05_WRAP_00232B79_##x
 #define TW05_WRAP_00232B79_void sub_00232B79_gen(void)
 #define TW05_WRAP_00232B79_ (sub_00232B79)()

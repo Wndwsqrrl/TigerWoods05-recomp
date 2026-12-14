@@ -641,7 +641,8 @@ struct State {
     bool bind_movie = false;
     std::vector<uint32_t> ws_bg_tex;   // textures seen as a menu backdrop (ws_scale_cpu)
     // Menu pieces in the middle that cross the centre (panels), this frame and last.
-    std::vector<std::array<float, 4>> ws_cross, ws_cross_prev;   // ... is a movie frame (a full-screen 2D quad, or Y/Cb/Cr planes)
+    std::vector<std::array<float, 4>> ws_cross, ws_cross_prev;
+    uint32_t ws_sides = 0, ws_sides_prev = 0;   // free middle pieces seen: 1 left, 2 right   // ... is a movie frame (a full-screen 2D quad, or Y/Cb/Cr planes)
     // The last screen-space draw's anchor when it was pinned to an edge
     // (left or right), and the draw number it was: a vertex-program draw
     // straight after it is a 3D piece of that HUD element (ws_follow_2d).
@@ -2442,6 +2443,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     const float cw = static_cast<float>(surf->width - surf->clip_x);
     const float ch = static_cast<float>(surf->height - surf->clip_y);
     const bool big = x1 - x0 >= cw / 3.0f && y1 - y0 >= ch / 3.0f;
+    bool menu_side = false;   // a one-sided menu's middle: nothing stays centred
     // No world behind it (a menu or loading screen): the whole 2D layer is
     // one 4:3 picture, centred over the wide backdrop. Pinning its pieces to
     // the edges split panels built from several quads (the calendar's last
@@ -2491,7 +2493,8 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         // corner or rows either (they reach below 70%): only what starts
         // below 83%, or reaches the bottom at a side edge (the logo swoosh).
         const bool header = y1 <= top + 0.08f * sh;
-        const bool footer = y0 >= top + 0.83f * sh ||
+        // 80%: the online menu's status pill starts at 82.8%, above its dots.
+        const bool footer = y0 >= top + 0.80f * sh ||
                             (y0 >= top + 0.70f * sh && y1 >= top + sh - 4.0f &&
                              (x0 <= el + 8.0f || x1 >= er - 8.0f));
         if (!header && !footer) {
@@ -2500,10 +2503,14 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
             // Pursuit portraits on their ring). What stands free to one
             // side (the main menu's list) goes to its edge as the HUD does,
             // classified below, so a line keeps its first glyph's anchor.
-            if (x0 < cx - 8.0f && x1 > cx + 8.0f) {
+            // A panel (tall) across the centre: the middle of this screen is
+            // one centred block. A row bar across it (the highlighted main
+            // menu row) is not a panel.
+            if (x0 < cx - 8.0f && x1 > cx + 8.0f && y1 - y0 >= 0.15f * sh) {
                 if (s.ws_cross.size() < 256) s.ws_cross.push_back({x0, x1, y0, y1});
                 return centre;
             }
+            if (!s.ws_cross.empty() || !s.ws_cross_prev.empty()) return centre;
             // With a margin: a panel's rounded lower corner is its own quad,
             // under the panel's body and only touching it (it was pulled to
             // the left edge, splitting Game Modes' and Xbox Live's panels).
@@ -2514,7 +2521,19 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
                 return false;
             };
             if (over(s.ws_cross) || over(s.ws_cross_prev)) return centre;
+            // Only a one-sided layout is pinned: with free pieces on both
+            // sides last frame (GameFace's logo rows, the online menu beside
+            // the Messenger panel) the middle stays one centred block.
+            // Glyphs do not count: a long line's letters past the centre made
+            // the main menu look two-sided.
+            if (x1 - x0 >= 20.0f && y1 - y0 >= 20.0f) s.ws_sides |= (x0 + x1) * 0.5f < cx ? 1u : 2u;
+            if (s.ws_sides_prev == 3u) return centre;
+            menu_side = true;
         }
+        // The footer's prompts are a row from the right: anything not by the
+        // left edge (the EA logo's corner) goes with them. BACK sat in the
+        // centre band and stayed centred, apart from the rest.
+        if (footer && x0 > el + 0.25f * (er - el)) return {k, er * (1.0f - k)};
     } else if (big) {
         return {};   // a backdrop
     }
@@ -2606,11 +2625,11 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
                    (fx0 < cx - 8.0f && fx1 > cx + 8.0f && (fx0 <= el + 8.0f || fx1 >= er - 8.0f) &&
                     fx1 - fx0 >= 4.0f * h)) {
             mode = 3;
-        } else if (fx0 < cx - 8.0f && fx1 > cx + 8.0f) {
+        } else if (fx0 < cx - 8.0f && fx1 > cx + 8.0f && !menu_side) {
             mode = 1;
         } else {
             const float fm = (fx0 + fx1) * 0.5f;
-            mode = fm < cx - band ? 0 : fm > cx + band ? 2 : 1;
+            mode = menu_side ? (fm < cx ? 0 : 2) : fm < cx - band ? 0 : fm > cx + band ? 2 : 1;
         }
         if (mode == 3) {
             // Between the edges over the whole run (last frame's extent), so
@@ -3449,6 +3468,8 @@ Crop present_crop(Target &t) {
         s.ws_ui_seen = false;
         s.ws_cross_prev.swap(s.ws_cross);
         s.ws_cross.clear();
+        s.ws_sides_prev = s.ws_sides;
+        s.ws_sides = 0;
         if (s.ws_world) world_flip = s.flip_no + 1;
         g_in_world.store(world_flip && s.flip_no + 1 - world_flip < 30, std::memory_order_relaxed);
     }
