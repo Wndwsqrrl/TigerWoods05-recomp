@@ -16,6 +16,9 @@
 //
 // TW05_LIVE=0 restores the lifted calls. RECOMP_P2P_NAME sets the gamertag
 // (15 characters at most). TW05_LIVE_TRACE=1 logs each call.
+#include <SDL3/SDL.h>
+#include <SDL3_net/SDL_net.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -217,12 +220,27 @@ bool on_ethernet_link_status(const uint32_t *, uint32_t &ret) {
 // XNetGetTitleXnAddr(pxna): an XNADDR (0x24 bytes: ina, inaOnline, wPortOnline,
 // abEnet[6], abOnline[20]) and PENDING-free flags: ETHERNET | DHCP | GATEWAY |
 // DNS | ONLINE.
+// This console's address and MAC: one per runtime, so two titles playing
+// each other are not the same machine (the host dropped a joiner whose game
+// record carried its own MAC). 10.0.0.<2..251> and 00:50:F2:00:<hash> from
+// the gamertag; TW05_P2P_ADDR=<last octet> picks the address.
+uint8_t my_octet() {
+    static const uint8_t o = [] {
+        if (const char *v = std::getenv("TW05_P2P_ADDR"); v && *v) return static_cast<uint8_t>(std::atoi(v));
+        uint32_t h = 2166136261u;
+        for (unsigned char ch : config().name) h = (h ^ ch) * 16777619u;
+        return static_cast<uint8_t>(2 + h % 250);
+    }();
+    return o;
+}
+uint32_t my_ina() { return 0x0000000Au | (static_cast<uint32_t>(my_octet()) << 24); }   // 10.0.0.x
+
 void write_title_xnaddr(uint32_t va) {
     std::memset(guest(va), 0, 0x24);
-    const uint32_t ina = 0x0100000Au;   // 10.0.0.1
+    const uint32_t ina = my_ina();
     wr32(va + 0, ina);
     wr32(va + 4, ina);
-    const uint8_t port[2] = {0x0E, 0x4B}, mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
+    const uint8_t port[2] = {0x0E, 0x4B}, mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, my_octet()};
     std::memcpy(guest(va + 8), port, 2);
     std::memcpy(guest(va + 10), mac, 6);
 }
@@ -251,6 +269,67 @@ bool g_vsock_open[kVSockMax] = {};
 uint32_t g_vsock_peer[kVSockMax][2] = {};   // sockaddr_in words 0 (family, port) and 1 (address)
 std::string g_vsock_tx[kVSockMax];          // bytes sent, not yet a whole message
 std::string g_vsock_rx[kVSockMax];          // the stand-in's replies, not yet received
+// An external server (scripts/ea_online_server.py): TW05_EA_SERVER, else
+// 127.0.0.1. A virtual socket connected there forwards what the title sends
+// and queues what arrives; if the directory port does not answer, the
+// built-in stand-in takes over for the rest of the run.
+NET_StreamSocket *g_vsock_host[kVSockMax] = {};
+bool g_vsock_eof[kVSockMax] = {};
+
+NET_Address *ea_server_address() {
+    static NET_Address *addr = [] () -> NET_Address * {
+        if (!NET_Init()) {
+            std::fprintf(stderr, "[EA] SDL_net: %s\n", SDL_GetError());
+            return nullptr;
+        }
+        const char *h = std::getenv("TW05_EA_SERVER");
+        const char *host = h && *h ? h : "127.0.0.1";
+        NET_Address *a = NET_ResolveHostname(host);
+        if (!a || NET_WaitUntilResolved(a, 3000) != NET_SUCCESS) {
+            std::fprintf(stderr, "[EA] server %s: cannot resolve\n", host);
+            if (a) NET_UnrefAddress(a);
+            return nullptr;
+        }
+        std::fprintf(stderr, "[EA] server %s\n", host);
+        return a;
+    }();
+    return addr;
+}
+bool g_ea_external_down = false;   // the server did not answer: built-in from here on
+
+// Connect virtual socket i to the external server on `port`.
+bool ea_host_connect(int i, uint16_t port) {
+    if (g_ea_external_down) return false;
+    NET_Address *a = ea_server_address();
+    if (!a) { g_ea_external_down = true; return false; }
+    NET_StreamSocket *sock = NET_CreateClient(a, port, 0);
+    if (sock && NET_WaitUntilConnected(sock, 1500) == NET_SUCCESS) {
+        g_vsock_host[i] = sock;
+        g_vsock_eof[i] = false;
+        std::fprintf(stderr, "[EA] connected to the server, port %u\n", port);
+        return true;
+    }
+    if (sock) NET_DestroyStreamSocket(sock);
+    std::fprintf(stderr, "[EA] no server on port %u: the built-in stand-in answers\n", port);
+    g_ea_external_down = true;
+    return false;
+}
+
+// What has arrived from the server, into the receive queue.
+void ea_host_pump(int i) {
+    NET_StreamSocket *sock = g_vsock_host[i];
+    if (!sock || g_vsock_eof[i]) return;
+    char buf[4096];
+    for (;;) {
+        const int n = NET_ReadFromStreamSocket(sock, buf, sizeof buf);
+        if (n > 0) { g_vsock_rx[i].append(buf, static_cast<size_t>(n)); continue; }
+        if (n < 0) {
+            g_vsock_eof[i] = true;
+            std::fprintf(stderr, "[EA] server closed the connection\n");
+        }
+        break;
+    }
+}
 
 // TW05_EA=1: the built-in stand-in answers the lobby protocol on the virtual
 // sockets (docs/phase5_ea_online.md); TW05_EA_CAPTURE=1 only records.
@@ -454,6 +533,8 @@ bool on_socket(const uint32_t *a, uint32_t &ret) {
             std::memset(guest(g_vsock_va[i]), 0, kVSockSize);
             g_vsock_tx[i].clear();
             g_vsock_rx[i].clear();
+            g_vsock_host[i] = nullptr;
+            g_vsock_eof[i] = false;
             g_vsock_open[i] = true;
             ret = g_vsock_va[i];
             std::fprintf(stderr, "[EA] socket(%u, %u, %u) -> virtual %X\n", a[0], a[1], a[2], ret);
@@ -464,7 +545,10 @@ bool on_socket(const uint32_t *a, uint32_t &ret) {
 // closesocket(s) / shutdown(s, how)
 bool on_closesocket(const uint32_t *a, uint32_t &ret) {
     if (!vsock(a[0])) return false;
-    g_vsock_open[vsock_index(a[0])] = false;
+    const int i = vsock_index(a[0]);
+    if (g_vsock_host[i]) NET_DestroyStreamSocket(g_vsock_host[i]);
+    g_vsock_host[i] = nullptr;
+    g_vsock_open[i] = false;
     std::fprintf(stderr, "[EA] closesocket %X\n", a[0]);
     ret = 0;
     return true;
@@ -477,8 +561,10 @@ bool on_shutdown(const uint32_t *a, uint32_t &ret) {
 // ioctlsocket(s, cmd, argp): FIONBIO accepted, FIONREAD reports nothing pending.
 bool on_ioctlsocket(const uint32_t *a, uint32_t &ret) {
     if (!vsock(a[0])) return false;
-    if (a[1] == 0x4004667Fu && a[2])                   // FIONREAD
+    if (a[1] == 0x4004667Fu && a[2]) {                 // FIONREAD
+        ea_host_pump(vsock_index(a[0]));
         wr32(a[2], static_cast<uint32_t>(g_vsock_rx[vsock_index(a[0])].size()));
+    }
     ret = 0;
     return true;
 }
@@ -491,6 +577,9 @@ bool on_connect(const uint32_t *a, uint32_t &ret) {
     const int i = vsock_index(a[0]);
     g_vsock_peer[i][0] = rd32(a[1]);
     g_vsock_peer[i][1] = rd32(a[1] + 4);
+    // To the external server on the port the title asked for (the address is
+    // the one the directory handed out, which only the server knows).
+    if (ea_server()) ea_host_connect(i, static_cast<uint16_t>((sa[2] << 8) | sa[3]));
     ret = 0;
     return true;
 }
@@ -512,7 +601,7 @@ bool on_getsockname(const uint32_t *a, uint32_t &ret) {
     if (!vsock(a[0])) return false;
     if (a[1]) {
         std::memset(guest(a[1]), 0, 16);
-        const uint8_t sa[8] = {2, 0, 0x4E, 0x20, 10, 0, 0, 1};   // 10.0.0.1:20000
+        const uint8_t sa[8] = {2, 0, 0x4E, 0x20, 10, 0, 0, my_octet()};   // 10.0.0.x:20000
         std::memcpy(guest(a[1]), sa, 8);
     }
     if (a[2]) wr32(a[2], 16);
@@ -543,7 +632,9 @@ bool on_select(const uint32_t *a, uint32_t &ret) {
         uint32_t keep = 0;
         for (uint32_t k = 0; k < n && k < 64; ++k) {
             const uint32_t s = rd32(a[1] + 4 + 4 * k);
-            if (!g_vsock_rx[vsock_index(s)].empty()) wr32(a[1] + 4 + 4 * keep++, s);
+            const int i = vsock_index(s);
+            ea_host_pump(i);
+            if (!g_vsock_rx[i].empty() || g_vsock_eof[i]) wr32(a[1] + 4 + 4 * keep++, s);
         }
         wr32(a[1], keep);
         ready += keep;
@@ -556,8 +647,18 @@ bool on_select(const uint32_t *a, uint32_t &ret) {
 // send(s, buf, len, flags): captured, all of it taken.
 bool on_send(const uint32_t *a, uint32_t &ret) {
     if (!vsock(a[0])) return false;
-    ea_log_bytes("send", a[0], a[1], a[2]);
-    if (ea_server()) ea_feed(vsock_index(a[0]), a[1], a[2]);
+    const int i = vsock_index(a[0]);
+    if (g_vsock_host[i]) {
+        if (!NET_WriteToStreamSocket(g_vsock_host[i], guest(a[1]), static_cast<int>(a[2]))) {
+            g_vsock_eof[i] = true;
+            g_wsa_error = 10054;   // WSAECONNRESET
+            ret = 0xFFFFFFFFu;
+            return true;
+        }
+    } else {
+        ea_log_bytes("send", a[0], a[1], a[2]);
+        if (ea_server()) ea_feed(i, a[1], a[2]);
+    }
     ret = a[2];
     return true;
 }
@@ -565,7 +666,13 @@ bool on_send(const uint32_t *a, uint32_t &ret) {
 // WSAEWOULDBLOCK.
 bool on_recv(const uint32_t *a, uint32_t &ret) {
     if (!vsock(a[0])) return false;
-    std::string &q = g_vsock_rx[vsock_index(a[0])];
+    const int vi = vsock_index(a[0]);
+    ea_host_pump(vi);
+    std::string &q = g_vsock_rx[vi];
+    if (q.empty() && g_vsock_eof[vi]) {   // the server hung up: end of stream
+        ret = 0;
+        return true;
+    }
     if (q.empty()) {
         g_wsa_error = 10035;   // WSAEWOULDBLOCK
         ret = 0xFFFFFFFFu;
@@ -588,7 +695,7 @@ bool on_wsa_get_last_error(const uint32_t *, uint32_t &ret) {
 using Gen = void (*)(void);
 
 template <int NArgs>
-void dispatch(const char *name, Gen gen, Handler handler) {
+void dispatch(const char *name, Gen gen, Handler handler, uint64_t &last) {
     const uint32_t sp = g_esp;
     uint32_t args[NArgs > 0 ? NArgs : 1] = {};
     for (int i = 0; i < NArgs; ++i) args[i] = rd32(sp + 4 + 4 * i);
@@ -603,6 +710,13 @@ void dispatch(const char *name, Gen gen, Handler handler) {
         ret = g_eax;
     }
     if (c.trace) {
+        // Per-frame polls (task pumps, select) only when something changed:
+        // logged every call they buried the rest and stalled the run.
+        uint64_t h = 0xCBF29CE484222325ull;
+        for (int i = 0; i < NArgs; ++i) h = (h ^ args[i]) * 0x100000001B3ull;
+        h = (h ^ ret) * 0x100000001B3ull;
+        if (h == last) return;
+        last = h;
         char buf[160];
         int n = std::snprintf(buf, sizeof buf, "[LIVE] %s(", name);
         for (int i = 0; i < NArgs && n < static_cast<int>(sizeof buf) - 12; ++i)
@@ -642,7 +756,10 @@ void trace_through(const char *name, Gen gen, uint64_t &last) {
 // gen_wraps.h renames the lifted thunks to sub_<va>_gen.
 #define LIVE_WRAP(va, nargs, name, handler)                                    \
     extern "C" void sub_##va##_gen(void);                                      \
-    extern "C" void sub_##va(void) { dispatch<nargs>(name, sub_##va##_gen, handler); }
+    extern "C" void sub_##va(void) {                                           \
+        static thread_local uint64_t last = 0;                                 \
+        dispatch<nargs>(name, sub_##va##_gen, handler, last);                  \
+    }
 
 LIVE_WRAP(00232F98, 1, "XOnlineStartup", on_startup)
 LIVE_WRAP(00232AB6, 2, "XOnlineGetUsers", on_get_users)

@@ -46,6 +46,18 @@ set(SDL_OPENGLES ON CACHE BOOL "" FORCE)
 add_subdirectory(${TW05_SDL_DIR} ${CMAKE_BINARY_DIR}/third_party/SDL EXCLUDE_FROM_ALL)
 set(TW05_SDL3_TARGET SDL3::SDL3-static)
 
+# SDL3_net (zlib), referenced in place like SDL3: host TCP sockets for the EA
+# Sports Online bridge (src/runtime/xonline_signin.cpp). Static, built
+# against the SDL3 above.
+set(TW05_SDL_NET_DIR "${TW05_MLB_ROOT}/third_party/SDL_net")
+if(NOT EXISTS "${TW05_SDL_NET_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "missing shared dependency: ${TW05_SDL_NET_DIR} (set TW05_MLB_ROOT)")
+endif()
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(SDLNET_INSTALL OFF CACHE BOOL "" FORCE)
+set(SDLNET_SAMPLES OFF CACHE BOOL "" FORCE)
+add_subdirectory(${TW05_SDL_NET_DIR} ${CMAKE_BINARY_DIR}/third_party/SDL_net EXCLUDE_FROM_ALL)
+
 # ---------------------------------------------------------------------------
 # xboxrecomp toolkit (MIT + LGPL-2.1 in src/apu, src/nv2a). Separate static
 # library targets; nothing from it is compiled into our sources.
@@ -109,7 +121,7 @@ add_library(tw05_runtime OBJECT
     src/runtime/title_glue.cpp
     src/runtime/recomp_hooks.cpp
     src/runtime/gfx_nv2a.cpp)
-target_link_libraries(tw05_runtime PUBLIC ${TW05_SDL3_TARGET})
+target_link_libraries(tw05_runtime PUBLIC ${TW05_SDL3_TARGET} SDL3_net::SDL3_net)
 target_include_directories(tw05_runtime PRIVATE ${TW05_XBOXRECOMP_DIR}/src/kernel)
 
 # ---------------------------------------------------------------------------
@@ -130,7 +142,7 @@ if(WIN32)
 else()
     target_sources(tw2005 PRIVATE src/platform/fault_posix.cpp)
 endif()
-target_link_libraries(tw2005 PRIVATE tw05_recomp_gen xboxrecomp ${TW05_SDL3_TARGET})
+target_link_libraries(tw2005 PRIVATE tw05_recomp_gen xboxrecomp SDL3_net::SDL3_net ${TW05_SDL3_TARGET})
 if(WIN32)
     target_link_libraries(tw2005 PRIVATE d3d11 dxgi dxguid winmm dbghelp)
 endif()

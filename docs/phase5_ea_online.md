@@ -105,11 +105,52 @@ LADDR%d MADDR%d`. With an empty `gcre` reply the title left and deleted its
 game at once; with the record it stays in its pre-game room ("ONLINE
 PLAY": the host's stats, the player list, the game).
 
+## Two players: `scripts/ea_online_server.py`
+
+The same lobby, multi-client, as a standalone server (ports 20210, 10901,
+13505). With `TW05_EA=1` the runtime connects the title's TCP streams to
+`TW05_EA_SERVER` (default 127.0.0.1) over SDL3_net, on the port the title
+asked for; if the directory port does not answer, the built-in stand-in
+takes over. Each runtime gets its own XNet address and MAC (10.0.0.x and
+00:50:F2:00:00:x from its gamertag, `TW05_P2P_ADDR` to pick): a joiner whose
+record carried the host's own MAC was dropped.
+
+    python scripts/ea_online_server.py
+    $env:TW05_EA=1; $env:RECOMP_P2P_NAME="Player1"; build\win\Release\tw2005.exe
+    $env:TW05_EA=1; $env:RECOMP_P2P_NAME="Player2"; build\win\Release\tw2005.exe
+
+Joining (OptiMatch, same room), host Player1 / joiner Player2:
+
+| Step | Sent | Server |
+|---|---|---|
+| 1 | P2 `user PERS=Player1` | P1's user record |
+| 2 | P2 `mesg TEXT=blockbcheck=1 PRIV=Player1 ATTR=N3` | delivered to P1 as `+msg N=Player2 T=... F=PN3` |
+| 3 | P1 `mesg TEXT=blockbno=1 PRIV=Player2` | delivered to P2 |
+| 4 | P2 `gjoi NAME=...` | `gjoi` record to P2; `+mgm` (updated record) to both |
+| 5 | (game full) | `+ses` (the record, both players' addresses) to both |
+
+The title's join handshake rides on private chat (`+msg`; `F` is a string
+of flag letters, one bit each from a table at 0x2949D0: `P` = private, bit
+16). Its vocabulary (strings at 0x2733xx / 0x2745xx): `blockbcheck`,
+`blockbno` / `blockbyes`, `appreq`, `appyes` / `appno`, `appcancel`,
+`accept`, `decline`, `revoke`, `busy`, `abort`, `badmatch`, `joinme`.
+Approval (`appreq`) was not asked for an open game.
+
+What the server must not send: `+agm` to the host made it leave and delete
+the game; with `+mgm` it stays. Without `+ses` the joiner waited and failed.
+
+After `+ses` both show "Joining game (host)" / "(client)", then "Unable To
+Connect To Peer": the titles now talk directly. The host opens a UDP
+socket, then a VDP socket (`socket(2, 2, 254)`), binds it and waits in
+recvfrom (0x2534F5); both call XONLINE 0x232B36 with the host's address
+(`F200004D` for 10.0.0.77), still unanswered. The lifted XNet stack does
+not reach the real network, so nothing arrives.
+
 ## Next
 
-- A second player: joining a game (`gjoi`), the start of the match and the
-  traffic between the two titles, which needs the stand-in as a real server
-  (`scripts/ea_online_server.py`) that two runtimes reach.
+- The peer link: answer 0x232B36 and bridge the titles' UDP / VDP sockets
+  (socket, bind, sendto, recvfrom, select) over SDL3_net datagrams between
+  the runtimes' 10.0.0.x addresses, as MLB 2K5's P2P bridge does.
 - Quick Play still sends nothing; it may want rooms of one category or a
   populated game list.
 - The `@tic` offer suggests the stream may be RC4-encrypted after the key
