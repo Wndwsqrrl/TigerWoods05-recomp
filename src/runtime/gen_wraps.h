@@ -39,4 +39,77 @@ void (sub_0008DD60)(void);
 #define TW05_WRAP_0008E170_ (sub_0008E170)()
 void (sub_0008E170)(void);
 
+/* recomp_0044.c: XOnline thunks answered by src/runtime/xonline_signin.cpp
+ * (Startup, GetUsers, Logon, LogonTaskGetResults, GetLogonUsers,
+ * TaskContinue, TaskClose). */
+#define sub_00232F98(x) TW05_WRAP_00232F98_##x
+#define TW05_WRAP_00232F98_void sub_00232F98_gen(void)
+#define TW05_WRAP_00232F98_ (sub_00232F98)()
+void (sub_00232F98)(void);
+#define sub_00232AB6(x) TW05_WRAP_00232AB6_##x
+#define TW05_WRAP_00232AB6_void sub_00232AB6_gen(void)
+#define TW05_WRAP_00232AB6_ (sub_00232AB6)()
+void (sub_00232AB6)(void);
+#define sub_00232AC1(x) TW05_WRAP_00232AC1_##x
+#define TW05_WRAP_00232AC1_void sub_00232AC1_gen(void)
+#define TW05_WRAP_00232AC1_ (sub_00232AC1)()
+void (sub_00232AC1)(void);
+#define sub_00232AD0(x) TW05_WRAP_00232AD0_##x
+#define TW05_WRAP_00232AD0_void sub_00232AD0_gen(void)
+#define TW05_WRAP_00232AD0_ (sub_00232AD0)()
+void (sub_00232AD0)(void);
+#define sub_00232ADB(x) TW05_WRAP_00232ADB_##x
+#define TW05_WRAP_00232ADB_void sub_00232ADB_gen(void)
+#define TW05_WRAP_00232ADB_ (sub_00232ADB)()
+void (sub_00232ADB)(void);
+#define sub_00232AA0(x) TW05_WRAP_00232AA0_##x
+#define TW05_WRAP_00232AA0_void sub_00232AA0_gen(void)
+#define TW05_WRAP_00232AA0_ (sub_00232AA0)()
+void (sub_00232AA0)(void);
+#define sub_00232AAB(x) TW05_WRAP_00232AAB_##x
+#define TW05_WRAP_00232AAB_void sub_00232AAB_gen(void)
+#define TW05_WRAP_00232AAB_ (sub_00232AAB)()
+void (sub_00232AAB)(void);
+#define sub_00232AE6(x) TW05_WRAP_00232AE6_##x
+#define TW05_WRAP_00232AE6_void sub_00232AE6_gen(void)
+#define TW05_WRAP_00232AE6_ (sub_00232AE6)()
+void (sub_00232AE6)(void);
+#define sub_00232B2B(x) TW05_WRAP_00232B2B_##x
+#define TW05_WRAP_00232B2B_void sub_00232B2B_gen(void)
+#define TW05_WRAP_00232B2B_ (sub_00232B2B)()
+void (sub_00232B2B)(void);
+/* recomp_0039.c / recomp_0047.c: XNetGetEthernetLinkStatus and the
+ * XNetGetTitleXnAddr thunk, answered by xonline_signin.cpp. */
+#define sub_001EDE09(x) TW05_WRAP_001EDE09_##x
+#define TW05_WRAP_001EDE09_void sub_001EDE09_gen(void)
+#define TW05_WRAP_001EDE09_ (sub_001EDE09)()
+void (sub_001EDE09)(void);
+#define sub_0025342A(x) TW05_WRAP_0025342A_##x
+#define TW05_WRAP_0025342A_void sub_0025342A_gen(void)
+#define TW05_WRAP_0025342A_ (sub_0025342A)()
+void (sub_0025342A)(void);
+#define sub_0025358F(x) TW05_WRAP_0025358F_##x
+#define TW05_WRAP_0025358F_void sub_0025358F_gen(void)
+#define TW05_WRAP_0025358F_ (sub_0025358F)()
+void (sub_0025358F)(void);
+#define sub_002533A5(x) TW05_WRAP_002533A5_##x
+#define TW05_WRAP_002533A5_void sub_002533A5_gen(void)
+#define TW05_WRAP_002533A5_ (sub_002533A5)()
+void (sub_002533A5)(void);
+#define sub_002533B0(x) TW05_WRAP_002533B0_##x
+#define TW05_WRAP_002533B0_void sub_002533B0_gen(void)
+#define TW05_WRAP_002533B0_ (sub_002533B0)()
+void (sub_002533B0)(void);
+#define sub_002533F4(x) TW05_WRAP_002533F4_##x
+#define TW05_WRAP_002533F4_void sub_002533F4_gen(void)
+#define TW05_WRAP_002533F4_ (sub_002533F4)()
+void (sub_002533F4)(void);
+#define sub_0025359A(x) TW05_WRAP_0025359A_##x
+#define TW05_WRAP_0025359A_void sub_0025359A_gen(void)
+#define TW05_WRAP_0025359A_ (sub_0025359A)()
+void (sub_0025359A)(void);
+
+/* The title's other XOnline / XNet entry points: traced, not answered. */
+#include "live_trace_wraps.h"
+
 #endif

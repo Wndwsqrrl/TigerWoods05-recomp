@@ -2504,9 +2504,13 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
                 if (s.ws_cross.size() < 256) s.ws_cross.push_back({x0, x1, y0, y1});
                 return centre;
             }
+            // With a margin: a panel's rounded lower corner is its own quad,
+            // under the panel's body and only touching it (it was pulled to
+            // the left edge, splitting Game Modes' and Xbox Live's panels).
             auto over = [&](const std::vector<std::array<float, 4>> &v) {
+                constexpr float m = 8.0f;
                 for (const auto &r : v)
-                    if (x0 < r[1] && x1 > r[0] && y0 < r[3] && y1 > r[2]) return true;
+                    if (x0 < r[1] + m && x1 > r[0] - m && y0 < r[3] + m && y1 > r[2] - m) return true;
                 return false;
             };
             if (over(s.ws_cross) || over(s.ws_cross_prev)) return centre;

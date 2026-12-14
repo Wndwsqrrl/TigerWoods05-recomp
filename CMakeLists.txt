@@ -78,6 +78,9 @@ set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0008.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0009.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0030.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0039.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0044.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0047.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0049.c
     PROPERTIES COMPILE_OPTIONS "${TW05_GEN_WRAPS_FLAG}"
     OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/gen_wraps.h)
@@ -100,6 +103,7 @@ add_library(tw05_runtime OBJECT
     src/runtime/vfs_io.cpp
     src/runtime/tex_replace.cpp
     src/runtime/ui_upscale.cpp
+    src/runtime/xonline_signin.cpp
     src/runtime/save_sign.cpp
     src/runtime/xonline_offline.cpp
     src/runtime/title_glue.cpp
