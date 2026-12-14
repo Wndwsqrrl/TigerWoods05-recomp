@@ -213,6 +213,168 @@ bool on_get_title_xnaddr(const uint32_t *a, uint32_t &ret) {
     return true;
 }
 
+// --- EA Sports Online capture (TW05_EA_CAPTURE=1) ---
+// After sign-in the title opens a TCP stream to its EA service (port 20210)
+// and waits for it to become writable before it sends a byte. With the
+// servers gone it timed out ("Your connection has failed"). In capture mode
+// a stream socket is virtual: connect succeeds at once, select reports it
+// writable and never readable, and every byte sent is logged ([EA]) and
+// appended to TW05_EA_CAPTURE_FILE (default build/ea_capture.bin). Datagram
+// sockets and everything else stay on the lifted XNet stack.
+// A SOCKET is the XNet socket object's address, and lifted calls not
+// answered here write through it (getpeername did, at [s+8]): each virtual
+// socket is a zeroed guest block, so such a call lands in memory of its own.
+constexpr uint32_t kVSockMax = 16;
+constexpr uint32_t kVSockSize = 0x400;
+uint32_t g_vsock_va[kVSockMax] = {};
+bool g_vsock_open[kVSockMax] = {};
+uint32_t g_vsock_peer[kVSockMax][2] = {};   // sockaddr_in words 0 (family, port) and 1 (address)
+
+bool ea_capture() {
+    static const bool on = [] { const char *v = std::getenv("TW05_EA_CAPTURE"); return v && v[0] == '1'; }();
+    return on && config().on;
+}
+int vsock_index(uint32_t s) {
+    for (uint32_t i = 0; i < kVSockMax; ++i)
+        if (g_vsock_open[i] && g_vsock_va[i] == s) return static_cast<int>(i);
+    return -1;
+}
+bool vsock(uint32_t s) { return s && vsock_index(s) >= 0; }
+
+void ea_log_bytes(const char *what, uint32_t s, uint32_t buf, uint32_t len) {
+    std::fprintf(stderr, "[EA] %s sock %X, %u bytes\n", what, s, len);
+    for (uint32_t o = 0; o < len && o < 4096; o += 16) {
+        char hex[16 * 3 + 1] = {}, asc[17] = {};
+        for (uint32_t k = 0; k < 16; ++k) {
+            if (o + k < len) {
+                const uint8_t c = guest(buf + o + k)[0];
+                std::snprintf(hex + k * 3, 4, "%02X ", c);
+                asc[k] = c >= 0x20 && c < 0x7F ? static_cast<char>(c) : '.';
+            } else {
+                std::snprintf(hex + k * 3, 4, "   ");
+            }
+        }
+        std::fprintf(stderr, "[EA]   %04X  %s %s\n", o, hex, asc);
+    }
+    static std::FILE *f = [] {
+        const char *p = std::getenv("TW05_EA_CAPTURE_FILE");
+        return std::fopen(p && *p ? p : "build/ea_capture.bin", "ab");
+    }();
+    if (f) { std::fwrite(guest(buf), 1, len, f); std::fflush(f); }
+}
+
+// socket(af, type, protocol): SOCK_STREAM becomes virtual.
+bool on_socket(const uint32_t *a, uint32_t &ret) {
+    if (!ea_capture() || a[1] != 1) return false;
+    for (uint32_t i = 0; i < kVSockMax; ++i)
+        if (!g_vsock_open[i]) {
+            if (!g_vsock_va[i]) g_vsock_va[i] = xbox_ContiguousAlloc(kVSockSize, 16);
+            if (!g_vsock_va[i]) return false;
+            std::memset(guest(g_vsock_va[i]), 0, kVSockSize);
+            g_vsock_open[i] = true;
+            ret = g_vsock_va[i];
+            std::fprintf(stderr, "[EA] socket(%u, %u, %u) -> virtual %X\n", a[0], a[1], a[2], ret);
+            return true;
+        }
+    return false;
+}
+// closesocket(s) / shutdown(s, how)
+bool on_closesocket(const uint32_t *a, uint32_t &ret) {
+    if (!vsock(a[0])) return false;
+    g_vsock_open[vsock_index(a[0])] = false;
+    std::fprintf(stderr, "[EA] closesocket %X\n", a[0]);
+    ret = 0;
+    return true;
+}
+bool on_shutdown(const uint32_t *a, uint32_t &ret) {
+    if (!vsock(a[0])) return false;
+    ret = 0;
+    return true;
+}
+// ioctlsocket(s, cmd, argp): FIONBIO accepted, FIONREAD reports nothing pending.
+bool on_ioctlsocket(const uint32_t *a, uint32_t &ret) {
+    if (!vsock(a[0])) return false;
+    if (a[1] == 0x4004667Fu && a[2]) wr32(a[2], 0);   // FIONREAD
+    ret = 0;
+    return true;
+}
+// connect(s, name, namelen): logged (port, address) and connected at once.
+bool on_connect(const uint32_t *a, uint32_t &ret) {
+    if (!vsock(a[0])) return false;
+    const uint8_t *sa = guest(a[1]);
+    std::fprintf(stderr, "[EA] connect %X -> %u.%u.%u.%u:%u\n", a[0], sa[4], sa[5], sa[6], sa[7],
+                 (sa[2] << 8) | sa[3]);
+    const int i = vsock_index(a[0]);
+    g_vsock_peer[i][0] = rd32(a[1]);
+    g_vsock_peer[i][1] = rd32(a[1] + 4);
+    ret = 0;
+    return true;
+}
+// getpeername(s, name, namelen*): the address connect was given.
+bool on_getpeername(const uint32_t *a, uint32_t &ret) {
+    if (!vsock(a[0])) return false;
+    const int i = vsock_index(a[0]);
+    if (a[1]) {
+        std::memset(guest(a[1]), 0, 16);
+        wr32(a[1], g_vsock_peer[i][0]);
+        wr32(a[1] + 4, g_vsock_peer[i][1]);
+    }
+    if (a[2]) wr32(a[2], 16);
+    ret = 0;
+    return true;
+}
+// getsockname(s, name, namelen*) / bind(s, name, namelen)
+bool on_getsockname(const uint32_t *a, uint32_t &ret) {
+    if (!vsock(a[0])) return false;
+    if (a[1]) {
+        std::memset(guest(a[1]), 0, 16);
+        const uint8_t sa[8] = {2, 0, 0x4E, 0x20, 10, 0, 0, 1};   // 10.0.0.1:20000
+        std::memcpy(guest(a[1]), sa, 8);
+    }
+    if (a[2]) wr32(a[2], 16);
+    ret = 0;
+    return true;
+}
+bool on_bind(const uint32_t *a, uint32_t &ret) {
+    if (!vsock(a[0])) return false;
+    ret = 0;
+    return true;
+}
+// select(nfds, readfds, writefds, exceptfds, timeout): fd_set is {u_int
+// count; SOCKET fds[64]}. Only answered when every listed socket is virtual.
+bool on_select(const uint32_t *a, uint32_t &ret) {
+    bool any = false;
+    for (int k = 1; k <= 3; ++k) {
+        if (!a[k]) continue;
+        const uint32_t n = rd32(a[k]);
+        for (uint32_t i = 0; i < n && i < 64; ++i) {
+            if (!vsock(rd32(a[k] + 4 + 4 * i))) return false;
+            any = true;
+        }
+    }
+    if (!any) return false;
+    uint32_t ready = 0;
+    if (a[1]) wr32(a[1], 0);                 // nothing to read
+    if (a[2]) ready += rd32(a[2]);           // always writable
+    if (a[3]) wr32(a[3], 0);                 // no errors
+    ret = ready;
+    return true;
+}
+// send(s, buf, len, flags): captured, all of it taken.
+bool on_send(const uint32_t *a, uint32_t &ret) {
+    if (!vsock(a[0])) return false;
+    ea_log_bytes("send", a[0], a[1], a[2]);
+    ret = a[2];
+    return true;
+}
+// recv(s, buf, len, flags): no reply yet; SOCKET_ERROR, the title's
+// WSAGetLastError (lifted) decides what it makes of it.
+bool on_recv(const uint32_t *a, uint32_t &ret) {
+    if (!vsock(a[0])) return false;
+    ret = 0xFFFFFFFFu;
+    return true;
+}
+
 using Gen = void (*)(void);
 
 template <int NArgs>
@@ -286,5 +448,16 @@ LIVE_WRAP(002533B0, 1, "XNetUnregisterKey", on_xnet_ok)
 LIVE_WRAP(002533F4, 5, "XNetQosListen", on_xnet_ok)
 LIVE_WRAP(0025358F, 1, "XNetConnect", on_xnet_connect)
 LIVE_WRAP(0025359A, 1, "XNetGetConnectStatus", on_xnet_connect_status)
+LIVE_WRAP(00253435, 3, "socket", on_socket)
+LIVE_WRAP(00253440, 1, "closesocket", on_closesocket)
+LIVE_WRAP(0025344B, 2, "shutdown", on_shutdown)
+LIVE_WRAP(00253456, 3, "ioctlsocket", on_ioctlsocket)
+LIVE_WRAP(00253470, 3, "getsockname", on_getsockname)
+LIVE_WRAP(0025347B, 3, "getpeername", on_getpeername)
+LIVE_WRAP(00253486, 3, "bind", on_bind)
+LIVE_WRAP(00253491, 3, "connect", on_connect)
+LIVE_WRAP(002534B2, 5, "select", on_select)
+LIVE_WRAP(002534DB, 4, "recv", on_recv)
+LIVE_WRAP(00253504, 4, "send", on_send)
 LIVE_WRAP(001EDE09, 0, "XNetGetEthernetLinkStatus", on_ethernet_link_status)
 LIVE_WRAP(0025342A, 1, "XNetGetTitleXnAddr", on_get_title_xnaddr)

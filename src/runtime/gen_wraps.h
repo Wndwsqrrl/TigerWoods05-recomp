@@ -109,6 +109,51 @@ void (sub_002533F4)(void);
 #define TW05_WRAP_0025359A_ (sub_0025359A)()
 void (sub_0025359A)(void);
 
+/* Winsock thunks (recomp_0047.c): stream sockets are virtual under TW05_EA_CAPTURE=1 (xonline_signin.cpp). */
+#define sub_00253435(x) TW05_WRAP_00253435_##x
+#define TW05_WRAP_00253435_void sub_00253435_gen(void)
+#define TW05_WRAP_00253435_ (sub_00253435)()
+void (sub_00253435)(void);
+#define sub_00253440(x) TW05_WRAP_00253440_##x
+#define TW05_WRAP_00253440_void sub_00253440_gen(void)
+#define TW05_WRAP_00253440_ (sub_00253440)()
+void (sub_00253440)(void);
+#define sub_0025344B(x) TW05_WRAP_0025344B_##x
+#define TW05_WRAP_0025344B_void sub_0025344B_gen(void)
+#define TW05_WRAP_0025344B_ (sub_0025344B)()
+void (sub_0025344B)(void);
+#define sub_00253456(x) TW05_WRAP_00253456_##x
+#define TW05_WRAP_00253456_void sub_00253456_gen(void)
+#define TW05_WRAP_00253456_ (sub_00253456)()
+void (sub_00253456)(void);
+#define sub_00253470(x) TW05_WRAP_00253470_##x
+#define TW05_WRAP_00253470_void sub_00253470_gen(void)
+#define TW05_WRAP_00253470_ (sub_00253470)()
+void (sub_00253470)(void);
+#define sub_00253486(x) TW05_WRAP_00253486_##x
+#define TW05_WRAP_00253486_void sub_00253486_gen(void)
+#define TW05_WRAP_00253486_ (sub_00253486)()
+void (sub_00253486)(void);
+#define sub_00253491(x) TW05_WRAP_00253491_##x
+#define TW05_WRAP_00253491_void sub_00253491_gen(void)
+#define TW05_WRAP_00253491_ (sub_00253491)()
+void (sub_00253491)(void);
+#define sub_002534B2(x) TW05_WRAP_002534B2_##x
+#define TW05_WRAP_002534B2_void sub_002534B2_gen(void)
+#define TW05_WRAP_002534B2_ (sub_002534B2)()
+void (sub_002534B2)(void);
+#define sub_002534DB(x) TW05_WRAP_002534DB_##x
+#define TW05_WRAP_002534DB_void sub_002534DB_gen(void)
+#define TW05_WRAP_002534DB_ (sub_002534DB)()
+void (sub_002534DB)(void);
+#define sub_00253504(x) TW05_WRAP_00253504_##x
+#define TW05_WRAP_00253504_void sub_00253504_gen(void)
+#define TW05_WRAP_00253504_ (sub_00253504)()
+void (sub_00253504)(void);
+#define sub_0025347B(x) TW05_WRAP_0025347B_##x
+#define TW05_WRAP_0025347B_void sub_0025347B_gen(void)
+#define TW05_WRAP_0025347B_ (sub_0025347B)()
+void (sub_0025347B)(void);
 /* The title's other XOnline / XNet entry points: traced, not answered. */
 #include "live_trace_wraps.h"
 
