@@ -76,13 +76,42 @@ the handlers need, learned from crashes:
 - `@tic`: no reply; the stream stayed plain text through the whole sign-in,
   so the RC4 offer is not taken up without one.
 
+## Rooms and games
+
+Rooms are pushed after `sele` as `+rom` records (fields `I` id, `N` name,
+`H` host, `D` description, `A`, `T` users, `L` limit, `P`, `C`). The title
+finds rooms by name prefix: `Online_GetRoomAtIndex` (0xA7C30) sprintfs
+`"%s.%s."` from its category table (0xE9710: game types 0 and 27 `Stroke`,
+1 and 25 `Match`) and its mode letters (0xE97A0: `T I G E R C`). The lobby
+screen groups rooms as EAST, WEST, CREATED, BEGINNER, ADVANCED; entering
+`Match.T.1` showed as EAST. The stand-in serves `Stroke|Match` x
+`T|I|G|E|R|C`, ids 1-12, all named `<cat>.<mode>.1`.
+
+Entering a room and creating a game (OptiMatch), title -> stand-in:
+
+| Message | Title sends | Stand-in answers |
+|---|---|---|
+| `peek` | `NAME=Match.T.1` | `NAME IDENT COUNT` |
+| `move` | `NAME=Match.T.1 IDENT=7` (empty to leave) | `NAME IDENT COUNT`, then `+usr` for the title's user (`I N T S G`) |
+| `auxi` | `TEXT=H%3d0%0aL%3d1%0a` | empty success |
+| `gsea` | `START=0 COUNT=50 ASYNC=1 SYSFLAGS=0 SYSMASK=524288` | `COUNT=0` |
+| `gcre` | `NAME="Player's Stroke Play" PARAMS=CR%3d0%0aG%3d0%0aS%3d30...` | game record, also pushed as `+gam` |
+| `glea` / `gdel` | `NAME=... FORCE=1` | empty success |
+
+The game record's fields (the EA lobby library's names, 0x2711F0, 0x271900,
+0x294BC0): `IDENT NAME HOST ROOM PARAMS MAXSIZE MINSIZE COUNT CUSTFLAGS
+SYSFLAGS PRIV WHEN SEED NUMPART SELF` and per player `OPPO%d OPID%d ADDR%d
+LADDR%d MADDR%d`. With an empty `gcre` reply the title left and deleted its
+game at once; with the record it stays in its pre-game room ("ONLINE
+PLAY": the host's stats, the player list, the game).
+
 ## Next
 
-- In EA's lobby protocol the `@dir` reply carries the lobby server's
-  `ADDR`, `PORT`, `SESS` and `MASK`; the title reconnects there and goes on
-  to `addr`, `skey`, `auth` and the rest. A stand-in answers `@dir` by
-  pointing back at itself, then each later message in turn, captured the
-  same way.
+- A second player: joining a game (`gjoi`), the start of the match and the
+  traffic between the two titles, which needs the stand-in as a real server
+  (`scripts/ea_online_server.py`) that two runtimes reach.
+- Quick Play still sends nothing; it may want rooms of one category or a
+  populated game list.
 - The `@tic` offer suggests the stream may be RC4-encrypted after the key
   exchange; the first replies decide whether it is.
 - The virtual sockets need a host TCP connection to reach a stand-in; host

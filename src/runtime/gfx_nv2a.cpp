@@ -2446,6 +2446,10 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     const float ch = static_cast<float>(surf->height - surf->clip_y);
     const bool big = x1 - x0 >= cw / 3.0f && y1 - y0 >= ch / 3.0f;
     bool menu_side = false;   // a one-sided menu's middle: nothing stays centred
+    // A menu's footer: its prompts are a row from the right, so anything not
+    // by the left edge (the EA logo's corner) goes right with them -- decided
+    // once per line by its first glyph ("BACK" split into "BAC" and "K").
+    bool footer_row = false;
     // No world behind it (a menu or loading screen): the whole 2D layer is
     // one 4:3 picture, centred over the wide backdrop. Pinning its pieces to
     // the edges split panels built from several quads (the calendar's last
@@ -2538,7 +2542,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         // The footer's prompts are a row from the right: anything not by the
         // left edge (the EA logo's corner) goes with them. BACK sat in the
         // centre band and stayed centred, apart from the rest.
-        if (footer && x0 > el + 0.25f * (er - el)) return {k, er * (1.0f - k)};
+        footer_row = footer;
     } else if (big) {
         return {};   // a backdrop
     }
@@ -2624,7 +2628,9 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         const State::WsElem *p = stacked(s.ws_cur);
         if (!p) p = holder(s.ws_cur, s.ws_cur.size());
         if (!p) p = holder(s.ws_prev, s.ws_prev.size());
-        if (p) {
+        if (footer_row && fx0 > el + 0.25f * (er - el) && x1 - x0 < 0.5f * (er - el)) {
+            mode = 2;   // a footer prompt, by its line's first glyph (the bar itself stretches)
+        } else if (p) {
             mode = p->mode == 3 ? (mx < cx - band ? 0 : mx > cx + band ? 2 : 1) : p->mode;
         } else if ((fx0 <= el + 8.0f && fx1 >= er - 8.0f) ||
                    (fx0 < cx - 8.0f && fx1 > cx + 8.0f && (fx0 <= el + 8.0f || fx1 >= er - 8.0f) &&
@@ -2726,6 +2732,26 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
         const bool rt =std::strcmp(s.last_bind, "rendertarget") == 0 || std::strcmp(s.last_bind, "feedback") == 0;
         const float tw = static_cast<float>(t->width);
         const WsXform xf = ws_scale_cpu(surf, b, rt, tw);
+        // A movie narrowed to 4:3 leaves the rest of its full-width quad
+        // undrawn, and what was there stays: the EA intro starts before the
+        // window turns 16:9, its red "A" sweeps across the full width, and
+        // pieces of it flickered at the picture's right edge for the rest of
+        // the movie (one buffer kept them). The quad's full box goes black
+        // first, as the pillars around the picture.
+        if (s.bind_movie && xf.a < 1.0f) {
+            float bx0 = 1e30f, bx1 = -1e30f, by0 = 1e30f, by1 = -1e30f;
+            for (uint32_t i = 0; i < b->count; ++i) {
+                bx0 = std::min(bx0, b->vertices[i].x); bx1 = std::max(bx1, b->vertices[i].x);
+                by0 = std::min(by0, b->vertices[i].y); by1 = std::max(by1, b->vertices[i].y);
+            }
+            apply_scissor(1, static_cast<uint32_t>(std::max(0.0f, bx0)), static_cast<uint32_t>(std::max(0.0f, by0)),
+                          static_cast<uint32_t>(std::min(bx1 + 1.0f, static_cast<float>(surf->width))),
+                          static_cast<uint32_t>(std::min(by1 + 1.0f, static_cast<float>(surf->height))));
+            gl.glColorMask(1, 1, 1, 1);
+            gl.glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            gl.glClear(GL_COLOR_BUFFER_BIT);
+            apply_state(b->state, surf);   // the draw's own scissor and masks again
+        }
         s.ubo.ff[3] = xf.a;
         // NDC offset of x' = a x + b with ndc = x / tw * 2 - 1.
         s.ubo.tcm[2][3] = xf.a - 1.0f + 2.0f * xf.b / tw;
@@ -2766,6 +2792,20 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
             if (const Nv2aTexture *x = b->stage_tex[st])
                 std::fprintf(stderr, "[GFXTRACE]   stage %d @%08X %ux%u fmt 0x%02X pitch %u\n", st, x->offset, x->width,
                              x->height, x->color, x->pitch);
+        // TW05_GFX_TRACE_PLANES=1: each linear texture of a traced draw is
+        // written as it stands in guest memory (build/plane_<addr>_<w>x<h>.raw).
+        static const bool planes = [] { const char *v = std::getenv("TW05_GFX_TRACE_PLANES"); return v && *v == '1'; }();
+        for (int st = 0; planes && st < 4; ++st) {
+            const Nv2aTexture *x = st ? b->stage_tex[st] : b->texture;
+            if (!x || !x->pitch) continue;
+            char path[96];
+            std::snprintf(path, sizeof path, "build/plane_%llu_%08X_%ux%u_p%u.raw",
+                          static_cast<unsigned long long>(s.flip_no), x->offset, x->width, x->height, x->pitch);
+            if (std::FILE *f = std::fopen(path, "wb")) {
+                std::fwrite(guest_ptr(x->offset), 1, static_cast<size_t>(x->pitch) * x->height, f);
+                std::fclose(f);
+            }
+        }
         // TW05_GFX_TRACE_VERTS=<draw #>: also list that draw's vertices.
         static const char *tv = std::getenv("TW05_GFX_TRACE_VERTS");
         if (tv && std::strtoul(tv, nullptr, 0) == s.trace_n - 1)

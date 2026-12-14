@@ -310,6 +310,39 @@ std::string ea_msg(const char cmd[4], const std::string &body, uint32_t status =
 
 constexpr uint16_t kLobbyPort = 10901;
 
+// The value of KEY in a KEY=value body ("" when absent).
+std::string ea_field(const std::string &body, const char *key) {
+    const std::string k = std::string(key) + "=";
+    size_t p = 0;
+    while (p < body.size()) {
+        size_t e = body.find('\n', p);
+        if (e == std::string::npos) e = body.size();
+        if (body.compare(p, k.size(), k) == 0) return body.substr(p + k.size(), e - p - k.size());
+        p = e + 1;
+    }
+    return "";
+}
+
+// The stand-in's rooms: "<category>.<mode>.1" for the title's categories
+// (Stroke, Match) and mode letters, numbered from 1 in this order.
+const char *const kRoomCats[] = {"Stroke", "Match"};
+const char *const kRoomModes[] = {"T", "I", "G", "E", "R", "C"};
+int ea_room_ident(const std::string &name) {
+    int id = 1;
+    for (const char *cat : kRoomCats)
+        for (const char *mode : kRoomModes) {
+            if (name == std::string(cat) + "." + mode + ".1") return id;
+            ++id;
+        }
+    return 0;
+}
+std::string ea_room_record(int id, const std::string &name, int count) {
+    return "I=" + std::to_string(id) + "\nN=" + name + "\nH=EA\nD=" + name + "\nA=10.0.0.1\nT=" +
+           std::to_string(count) + "\nL=50\nP=0\nC=0\n";
+}
+int g_ea_room = 0;            // the room the title is in (0: none)
+std::string g_ea_room_name;
+
 // One whole message from the title on socket i; replies go to g_vsock_rx[i].
 void ea_handle(int i, const std::string &cmd, const std::string &body) {
     std::string printable;
@@ -333,6 +366,48 @@ void ea_handle(int i, const std::string &cmd, const std::string &body) {
         // crashed. STAT (stats, "!"-terminated) and EX-GAME it can do without.
         const std::string &n = config().name;
         reply = ea_msg("pers", "PERS=" + n + "\nLAST=2004.9.20 12:0:0\nPLAST=2004.9.20 12:0:0\nLKEY=$0\n");
+    } else if (cmd == "sele") {
+        // The subscription (ROOMS=1 GAMES=1 ...): acknowledged, then the room
+        // list pushed. Rooms are named "<category>.<mode>.<n>": the title
+        // finds them by that prefix (Online_GetRoomAtIndex sprintfs "%s.%s."
+        // from its category table -- Stroke, Match -- and its mode letters
+        // T I G E R C), and Quick Play does nothing without one.
+        reply = ea_msg("sele", body + "\n");
+        int id = 1;
+        for (const char *cat : kRoomCats)
+            for (const char *mode : kRoomModes) {
+                const std::string name = std::string(cat) + "." + mode + ".1";
+                reply += ea_msg("+rom", ea_room_record(id++, name, 0));
+            }
+    } else if (cmd == "peek") {
+        // A look into a room before entering: its record.
+        const std::string name = ea_field(body, "NAME");
+        reply = ea_msg("peek", "NAME=" + name + "\nIDENT=" + std::to_string(ea_room_ident(name)) + "\nCOUNT=0\n");
+    } else if (cmd == "move") {
+        // Into a room (NAME, IDENT) or out of it (no NAME). Entering, the
+        // title's own user is pushed into the room's list (+usr: I N T S G).
+        const std::string name = ea_field(body, "NAME");
+        g_ea_room = name.empty() ? 0 : ea_room_ident(name);
+        g_ea_room_name = name;
+        if (name.empty()) {
+            reply = ea_msg("move", "");
+        } else {
+            reply = ea_msg("move", "NAME=" + name + "\nIDENT=" + std::to_string(g_ea_room) + "\nCOUNT=1\n");
+            reply += ea_msg("+usr", "I=1\nN=" + config().name + "\nT=0\nS=0\nG=0\n");
+        }
+    } else if (cmd == "gcre") {
+        // A game created in the room: its record, the title as host and its
+        // only player so far, pushed to the room's game list as well.
+        const std::string &me = config().name;
+        const std::string rec = "IDENT=1\nNAME=" + ea_field(body, "NAME") + "\nHOST=" + me + "\nROOM=" +
+                                std::to_string(g_ea_room) + "\nPARAMS=" + ea_field(body, "PARAMS") +
+                                "\nMAXSIZE=" + (ea_field(body, "MAXSIZE").empty() ? "2" : ea_field(body, "MAXSIZE")) +
+                                "\nMINSIZE=" + (ea_field(body, "MINSIZE").empty() ? "2" : ea_field(body, "MINSIZE")) +
+                                "\nCUSTFLAGS=" + ea_field(body, "CUSTFLAGS") + "\nSYSFLAGS=" + ea_field(body, "SYSFLAGS") +
+                                "\nPRIV=0\nCOUNT=1\nNUMPART=1\nSEED=1\nWHEN=2004.9.20 12:0:0\nSELF=" + me +
+                                "\nOPPO0=" + me + "\nOPID0=1\nADDR0=10.0.0.1\nLADDR0=10.0.0.1\nMADDR0=$0050f2000001\n";
+        reply = ea_msg("gcre", rec);
+        reply += ea_msg("+gam", rec);
     } else if (cmd == "gsea") {
         // Game search (Quick Play, START COUNT ASYNC): none open. An empty
         // success left the title waiting for asynchronous results.
