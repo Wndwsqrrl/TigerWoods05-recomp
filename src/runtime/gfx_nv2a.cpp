@@ -642,6 +642,7 @@ struct State {
     std::vector<uint32_t> ws_bg_tex;   // textures seen as a menu backdrop (ws_scale_cpu)
     // Menu pieces in the middle that cross the centre (panels), this frame and last.
     std::vector<std::array<float, 4>> ws_cross, ws_cross_prev;
+    bool flip_repeats = false;   // this flip shows an earlier frame again (present_target)
     uint32_t ws_sides = 0, ws_sides_prev = 0;   // free middle pieces seen: 1 left, 2 right   // ... is a movie frame (a full-screen 2D quad, or Y/Cb/Cr planes)
     // The last screen-space draw's anchor when it was pinned to an edge
     // (left or right), and the draw number it was: a vertex-program draw
@@ -2943,7 +2944,8 @@ uint32_t present_target() {
     static uint64_t last_seq = 0;
     const bool drew = s.render_seq != last_seq;
     last_seq = s.render_seq;
-    if (!drew && last_frame && frame_sized(last_frame)) return last_frame;
+    s.flip_repeats = !drew && last_frame && frame_sized(last_frame);
+    if (s.flip_repeats) return last_frame;
     // A loading screen over a scene that is still drawn: leaving the demo,
     // the title kept rendering the course (its textures already reused by
     // the load, so a blue sky and a mosaic) into one buffer while the
@@ -2956,7 +2958,8 @@ uint32_t present_target() {
     const bool alternating = (hist & 0xFu) == 0xAu || (hist & 0xFu) == 0x5u;
     if (!world && frame_sized(s.present_va ? s.present_va : s.current_va))
         flat_frame = s.present_va ? s.present_va : s.current_va;
-    if (world && alternating && flat_frame && frame_sized(flat_frame)) return flat_frame;
+    s.flip_repeats = world && alternating && flat_frame && frame_sized(flat_frame);
+    if (s.flip_repeats) return flat_frame;
     uint32_t va = s.current_va;
     if (s.present_va) {
         const auto it = s.targets.find(s.present_va);
@@ -3496,6 +3499,22 @@ GLuint present_program() {
 // follows the crop's aspect (ws_x), so the 3D keeps its proportions.
 struct Crop { uint32_t x0, y0, x1, y1; };
 Crop present_crop(Target &t) {
+    static Crop shown{0, 0, 0, 0};
+    static uint32_t shown_w = 0, shown_h = 0;
+    if (s.flip_repeats && shown_w == t.width && shown_h == t.height) {
+        // An earlier frame again: it keeps its crop, and the menu layout
+        // keeps the last shown frame's panels. Rotating them here left the
+        // next frame nothing to classify by (or, after a dropped 3D frame,
+        // the in-play rules), so a loading screen's pieces jumped between
+        // centred and pinned; 30 empty flips also took the crop off.
+        s.ws_cur.clear();
+        s.ws_open = -1;
+        s.ws_3d = 0;
+        s.ws_ui_seen = false;
+        s.ws_cross.clear();
+        s.ws_sides = 0;
+        return shown;
+    }
     Crop c{0, 0, t.width, t.height};
     const Target::DrawClip *top = nullptr;
     for (const auto &k : t.clips)
@@ -3545,6 +3564,9 @@ Crop present_crop(Target &t) {
         if (s.ws_world) world_flip = s.flip_no + 1;
         g_in_world.store(world_flip && s.flip_no + 1 - world_flip < 30, std::memory_order_relaxed);
     }
+    shown = c;
+    shown_w = t.width;
+    shown_h = t.height;
     return c;
 }
 
