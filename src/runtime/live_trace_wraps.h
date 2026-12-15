@@ -12,10 +12,6 @@ void (sub_00232AFC)(void);
 #define TW05_WRAP_00232B07_void sub_00232B07_gen(void)
 #define TW05_WRAP_00232B07_ (sub_00232B07)()
 void (sub_00232B07)(void);
-#define sub_00232B36(x) TW05_WRAP_00232B36_##x
-#define TW05_WRAP_00232B36_void sub_00232B36_gen(void)
-#define TW05_WRAP_00232B36_ (sub_00232B36)()
-void (sub_00232B36)(void);
 #define sub_00232B79(x) TW05_WRAP_00232B79_##x
 #define TW05_WRAP_00232B79_void sub_00232B79_gen(void)
 #define TW05_WRAP_00232B79_ (sub_00232B79)()
@@ -84,10 +80,6 @@ void (sub_00251A96)(void);
 #define TW05_WRAP_00251A9F_void sub_00251A9F_gen(void)
 #define TW05_WRAP_00251A9F_ (sub_00251A9F)()
 void (sub_00251A9F)(void);
-#define sub_002533BB(x) TW05_WRAP_002533BB_##x
-#define TW05_WRAP_002533BB_void sub_002533BB_gen(void)
-#define TW05_WRAP_002533BB_ (sub_002533BB)()
-void (sub_002533BB)(void);
 #define sub_002533D2(x) TW05_WRAP_002533D2_##x
 #define TW05_WRAP_002533D2_void sub_002533D2_gen(void)
 #define TW05_WRAP_002533D2_ (sub_002533D2)()
@@ -104,10 +96,6 @@ void (sub_00253403)(void);
 #define TW05_WRAP_0025341F_void sub_0025341F_gen(void)
 #define TW05_WRAP_0025341F_ (sub_0025341F)()
 void (sub_0025341F)(void);
-#define sub_00253461(x) TW05_WRAP_00253461_##x
-#define TW05_WRAP_00253461_void sub_00253461_gen(void)
-#define TW05_WRAP_00253461_ (sub_00253461)()
-void (sub_00253461)(void);
 #define sub_0025349C(x) TW05_WRAP_0025349C_##x
 #define TW05_WRAP_0025349C_void sub_0025349C_gen(void)
 #define TW05_WRAP_0025349C_ (sub_0025349C)()
@@ -116,14 +104,6 @@ void (sub_0025349C)(void);
 #define TW05_WRAP_002534A7_void sub_002534A7_gen(void)
 #define TW05_WRAP_002534A7_ (sub_002534A7)()
 void (sub_002534A7)(void);
-#define sub_002534F5(x) TW05_WRAP_002534F5_##x
-#define TW05_WRAP_002534F5_void sub_002534F5_gen(void)
-#define TW05_WRAP_002534F5_ (sub_002534F5)()
-void (sub_002534F5)(void);
-#define sub_0025351E(x) TW05_WRAP_0025351E_##x
-#define TW05_WRAP_0025351E_void sub_0025351E_gen(void)
-#define TW05_WRAP_0025351E_ (sub_0025351E)()
-void (sub_0025351E)(void);
 #define sub_002537AB(x) TW05_WRAP_002537AB_##x
 #define TW05_WRAP_002537AB_void sub_002537AB_gen(void)
 #define TW05_WRAP_002537AB_ (sub_002537AB)()

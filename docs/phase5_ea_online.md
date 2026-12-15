@@ -140,17 +140,47 @@ What the server must not send: `+agm` to the host made it leave and delete
 the game; with `+mgm` it stays. Without `+ses` the joiner waited and failed.
 
 After `+ses` both show "Joining game (host)" / "(client)", then "Unable To
-Connect To Peer": the titles now talk directly. The host opens a UDP
-socket, then a VDP socket (`socket(2, 2, 254)`), binds it and waits in
-recvfrom (0x2534F5); both call XONLINE 0x232B36 with the host's address
-(`F200004D` for 10.0.0.77), still unanswered. The lifted XNet stack does
-not reach the real network, so nothing arrives.
+Connect To Peer" unless the titles reach each other directly.
+
+### The peer link
+
+- XONLINE 0x232B36 looks a session up by the id from the lobby record (the
+  MAC: `F200004D`, `50` for 10.0.0.77). Its last argument is the result
+  block: XNADDR at +0x18, key id at +0x3C, key at +0x44. Answered with the
+  peer's address and the shared logon key.
+- XNetXnAddrToInAddr (0x2533BB) turns that XNADDR into the address to send
+  to. With the block left empty the lifted one gave 127.0.0.1, and both
+  titles sent their 10-byte hello to themselves.
+- Each title binds a VDP socket (`socket(2, 2, 254)`) to port 1000 and
+  exchanges datagrams with sendto / recvfrom. These are virtual: every
+  runtime has one real UDP socket on 40000 + its address's last octet, and
+  an 8-byte header carries the sender and the two guest ports.
+- A peer's real address comes from `RADDR<n>` (added to the record by the
+  server) or its first datagram. One the server sees as 127.0.0.1 is at
+  `TW05_EA_SERVER`'s address. On a LAN, UDP 40002-40251 must be open.
+
+### Where it stops (parked)
+
+Two instances connect: both log "Connection established" and "Link running",
+and the VoIP link finds its peer on port 6000. Over the link each side sends
+two blocks, tagged `1rts` with their size: 0x1734 bytes (it carries golfer
+part names, so probably the player's golfer) and 0x1008 bytes. After that
+neither sends more, both stay on "Joining game (host)" / "(client)", and
+neither logs an error. What they wait for is not known.
+
+To pick it up:
+
+- `TW05_TITLE_LOG=1` prints the title's own debug messages (`[TITLE]`; its
+  printf at 0xEB560 is compiled out to a `ret` but still called).
+- `TW05_LIVE_TRACE=1` logs the calls and the first 400 peer datagrams.
+- The title's side is `Online\NetGame.c`: 0xB65D0 (the per-frame update),
+  0xB6680 (the session lookup), 0xB6910 (the connect); "Connection
+  established" is logged at 0xB6899. Next: who consumes the 0x1008 block.
 
 ## Next
 
-- The peer link: answer 0x232B36 and bridge the titles' UDP / VDP sockets
-  (socket, bind, sendto, recvfrom, select) over SDL3_net datagrams between
-  the runtimes' 10.0.0.x addresses, as MLB 2K5's P2P bridge does.
+- Find what both titles wait for after the two blocks (above), then the
+  first tee.
 - Quick Play still sends nothing; it may want rooms of one category or a
   populated game list.
 - The `@tic` offer suggests the stream may be RC4-encrypted after the key

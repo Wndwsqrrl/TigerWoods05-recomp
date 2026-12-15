@@ -86,6 +86,9 @@ class Game:
             f[f"ADDR{i}"] = p.laddr   # the title's own (XNet) address, as it reported it
             f[f"LADDR{i}"] = p.laddr
             f[f"MADDR{i}"] = p.mac
+            # Where that runtime really is (the title ignores it; the runtime
+            # reads it to send its peer datagrams there across a LAN).
+            f[f"RADDR{i}"] = p.addr
         return kv(**f)
 
 

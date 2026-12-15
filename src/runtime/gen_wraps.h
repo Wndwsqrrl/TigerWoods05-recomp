@@ -166,6 +166,31 @@ void (sub_00232B63)(void);
 #define TW05_WRAP_00232B6E_void sub_00232B6E_gen(void)
 #define TW05_WRAP_00232B6E_ (sub_00232B6E)()
 void (sub_00232B6E)(void);
+#define sub_00253461(x) TW05_WRAP_00253461_##x
+#define TW05_WRAP_00253461_void sub_00253461_gen(void)
+#define TW05_WRAP_00253461_ (sub_00253461)()
+void (sub_00253461)(void);
+#define sub_002534F5(x) TW05_WRAP_002534F5_##x
+#define TW05_WRAP_002534F5_void sub_002534F5_gen(void)
+#define TW05_WRAP_002534F5_ (sub_002534F5)()
+void (sub_002534F5)(void);
+#define sub_0025351E(x) TW05_WRAP_0025351E_##x
+#define TW05_WRAP_0025351E_void sub_0025351E_gen(void)
+#define TW05_WRAP_0025351E_ (sub_0025351E)()
+void (sub_0025351E)(void);
+#define sub_00232B36(x) TW05_WRAP_00232B36_##x
+#define TW05_WRAP_00232B36_void sub_00232B36_gen(void)
+#define TW05_WRAP_00232B36_ (sub_00232B36)()
+void (sub_00232B36)(void);
+#define sub_002533BB(x) TW05_WRAP_002533BB_##x
+#define TW05_WRAP_002533BB_void sub_002533BB_gen(void)
+#define TW05_WRAP_002533BB_ (sub_002533BB)()
+void (sub_002533BB)(void);
+/* The title's compiled-out debug printf (TW05_TITLE_LOG) */
+#define sub_000EB560(x) TW05_WRAP_000EB560_##x
+#define TW05_WRAP_000EB560_void sub_000EB560_gen(void)
+#define TW05_WRAP_000EB560_ (sub_000EB560)()
+void (sub_000EB560)(void);
 /* The title's other XOnline / XNet entry points: traced, not answered. */
 #include "live_trace_wraps.h"
 
