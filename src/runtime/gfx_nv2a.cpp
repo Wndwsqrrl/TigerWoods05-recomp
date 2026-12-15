@@ -19,6 +19,7 @@
 #include <SDL3/SDL.h>
 
 #include "tex_replace.h"
+#include "settings.h"
 #include "ui_upscale.h"
 
 #include <array>
@@ -572,7 +573,7 @@ struct TexEntry {
     bool decoded = false;   // hash describes a successful decode
     bool failed = false;    // the decoder rejects this texture
     uint32_t mips = 1;      // mip levels in the GL texture
-    int style = 0;          // tw_tex_style() the upload was made under
+    int style = 0;          // prompt style, upscaler and mods setting the upload was made under
     bool scaled = false;    // uploaded through the UI upscaler
     bool want_up = false;   // a 2D texture left unscaled while it was changing
     uint32_t burst = 0;     // decodes in a row less than 10 flips apart
@@ -669,6 +670,7 @@ struct State {
     uint64_t bin_salt = 0;
     uint64_t st_bin_loads = 0, st_fs_builds = 0;
     GLint aniso = 1;   // RECOMP_AF, clamped to the driver's maximum (1: off)
+    GLint aniso_max = 1;
     const void *vsh_last_ptr = nullptr;
     uint32_t vsh_last_rev = 0, vsh_last_len = 0;
     uint64_t vsh_last_hash = 0;
@@ -1278,6 +1280,7 @@ bool init_gl() {
         gl.glGetIntegerv(0x84FF /* MAX_TEXTURE_MAX_ANISOTROPY */, &max_af);
         const char *e = std::getenv("RECOMP_AF");
         const GLint want = e && *e ? static_cast<GLint>(std::atoi(e)) : 16;
+        s.aniso_max = std::max<GLint>(1, max_af);
         s.aniso = std::max<GLint>(1, std::min(want, max_af));
     }
     std::fprintf(stderr, "[GFX] anisotropic filtering %dx\n", s.aniso);
@@ -2064,7 +2067,9 @@ bool bind_texture(const Nv2aTexture *tex) {
     e.rb_seq = s.rb_seq;
     // A prompt-style switch re-uploads (replacement in or out).
     const int style = tw_tex_style();
-    if (e.style != style) e.generation = 0;
+    // Nor does the upload outlive a change of upscaler or mods setting.
+    const int look = style | tw_ui_upscale_factor() << 4 | (tw_mods_on() ? 256 : 0);
+    if (e.style != look) e.generation = 0;
     // Re-decode only when the guest bytes changed since the last decode (level
     // 0 is hashed; a span that also covers a neighbour only costs a decode).
     if (e.generation != s.tex_generation) {
@@ -2078,11 +2083,11 @@ bool bind_texture(const Nv2aTexture *tex) {
         // A 2D texture that settled after changing (a palette fade) decodes
         // once more, now to be upscaled.
         const bool settle = e.want_up && s.bind_2d && s.flip_no + 1 - e.dec_flip >= 10;
-        if (reuse && e.hash == h && e.style == style && (e.decoded || e.failed) && !settle) {
+        if (reuse && e.hash == h && e.style == look && (e.decoded || e.failed) && !settle) {
             e.generation = s.tex_generation;
         } else {
             e.hash = h;
-            e.style = style;
+            e.style = look;
             e.decoded = e.failed = false;
         }
     }
@@ -2205,7 +2210,7 @@ bool bind_texture(const Nv2aTexture *tex) {
     gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
                        static_cast<GLint>(e.scaled ? GL_LINEAR : min_filter(tex->filter, e.mips)));
     gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(point && !e.scaled ? GL_NEAREST : GL_LINEAR));
-    if (s.aniso > 1)   // TEXTURE_MAX_ANISOTROPY: mipmapped, filtered textures only
+    if (s.aniso_max > 1)   // TEXTURE_MAX_ANISOTROPY: mipmapped, filtered textures only
         gl.glTexParameteri(GL_TEXTURE_2D, 0x84FE, e.mips > 1 && !point ? s.aniso : 1);
     // A movie frame clamps: its quad overhangs the safe area by a fraction of
     // a texel, and wrapping pulled the far edge's colours in (a white line
@@ -2913,6 +2918,69 @@ void be_flip() {
     s.st_t0 = now;
 }
 
+// Settings changed while the game runs (settings.h), from the guest thread:
+// the executor takes the frame's and the filter at a flip, the window thread
+// its own between frames.
+struct Live {
+    std::mutex mu;
+    bool frame = false, wide = false, full = false;   // frame: set since the last flip
+    float scale = 1.0f;
+    std::atomic<int> aniso{0};            // wanted level; 0: unchanged
+    std::atomic<int> vsync{-1}, window{-1};
+    std::atomic<bool> reshape{false};     // the window takes the frame's new aspect
+    std::atomic<int> window_now{-1};      // -1: no window yet
+    std::atomic<int> fps{-1};             // -1: TW05_FPS not read yet
+} live;
+
+void apply_live() {
+    if (const int a = live.aniso.exchange(0)) s.aniso = std::max<GLint>(1, std::min<GLint>(a, s.aniso_max));
+    float scale;
+    bool wide, full;
+    {
+        std::lock_guard<std::mutex> lk(live.mu);
+        if (!live.frame) return;
+        live.frame = false;
+        scale = live.scale;
+        wide = live.wide;
+        full = live.full;
+    }
+    if (scale != s.scale) {
+        // Every target is remade at the new size on its next use, from its
+        // pixels in guest memory.
+        for (auto &[va, t] : s.targets) {
+            if (t.dirty) readback(va);
+            else if (t.pending) complete_readback(va, t);
+        }
+        for (auto &[va, t] : s.targets) {
+            drop_pending(t);
+            if (t.fbo) gl.glDeleteFramebuffers(1, &t.fbo);
+            if (t.color) gl.glDeleteTextures(1, &t.color);
+            if (t.depth) gl.glDeleteRenderbuffers(1, &t.depth);
+            if (t.pbo) gl.glDeleteBuffers(1, &t.pbo);
+        }
+        s.targets.clear();
+        for (auto &[va, z] : s.zetas)
+            if (z.rb) gl.glDeleteRenderbuffers(1, &z.rb);
+        s.zetas.clear();
+        s.scale = scale;
+    }
+    const uint32_t h = static_cast<uint32_t>(480.0f * scale + 0.5f);
+    const uint32_t w = wide ? (h * 16u + 8u) / 9u : (h * 4u + 1u) / 3u;
+    const bool reshape = static_cast<uint64_t>(w) * s.out_h * 100 / h / s.out_w != 100;
+    {
+        std::lock_guard<std::mutex> lk(s.win_mu);
+        s.out_w = w;
+        s.out_h = h;
+    }
+    s.widescreen = wide || full;
+    if (!s.widescreen) {
+        s.ws_x = 1.0f;
+        s.ws_l = s.ws_r = 0.0f;
+    }
+    if (reshape) live.reshape = true;
+    std::fprintf(stderr, "[GFX] internal resolution x%.2f, frame %ux%u\n", scale, w, h);
+}
+
 // Before the presenter snapshots guest memory: write the surface back.
 // Readbacks are deferred to here (or to a texture that reads a target's
 // memory), so every target drawn this frame is written back now.
@@ -3000,6 +3068,7 @@ void be_present_sync() {
             if (s.async_rb) readback_async(va, t);
             else readback(va);
         }
+        apply_live();
         bind_fbo(s.current_va);
         return;
     }
@@ -3112,6 +3181,32 @@ int side_vk_of(SDL_Keycode k) {
     }
 }
 
+// Borderless covers the desktop as it is; fullscreen asks for the display.
+void set_window_mode(int mode) {
+    if (mode != kTwWindowed) {
+        const SDL_DisplayMode *dm = nullptr;
+        if (mode == kTwFullscreen) dm = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(s.window));
+        SDL_SetWindowFullscreenMode(s.window, dm);
+    }
+    SDL_SetWindowFullscreen(s.window, mode != kTwWindowed);
+    live.window_now = mode;
+}
+
+void live_window() {
+    if (const int v = live.vsync.exchange(-1); v >= 0) {
+        s.vsync = v;
+        SDL_GL_SetSwapInterval(v);
+    }
+    if (SDL_GetWindowFlags(s.window) & SDL_WINDOW_MINIMIZED) return;   // it would keep its size
+    if (const int m = live.window.exchange(-1); m >= 0) set_window_mode(m);
+    if (live.reshape.exchange(false) && !(SDL_GetWindowFlags(s.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
+        int w = 0, h = 0;
+        SDL_GetWindowSize(s.window, &w, &h);
+        w = static_cast<int>(static_cast<uint64_t>(h) * s.out_w / s.out_h);
+        SDL_SetWindowSize(s.window, w, h);
+    }
+}
+
 // The window thread: makes the game's window, then pumps its events -- keys
 // into the keyboard pad, F11 / Alt+Enter fullscreen, closing the window ends
 // the run (as the Win32 window does) -- and shows the executor's title text.
@@ -3139,9 +3234,12 @@ void host_window_main() {
         s.window = SDL_CreateWindow("Tiger Woods PGA TOUR 2005", bw * scale, 480 * scale,
                                     SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 #endif
-        if (s.window)
-            if (const char *fs = std::getenv("RECOMP_FULLSCREEN"); fs && *fs && *fs != '0')
-                SDL_SetWindowFullscreen(s.window, true);
+        // RECOMP_FULLSCREEN: 0, 1 (borderless) or exclusive.
+        if (s.window) {
+            const int m = tw_gfx_window_mode();
+            if (m != kTwWindowed) set_window_mode(m);
+            live.window_now = m;
+        }
     }
     {
         std::lock_guard<std::mutex> lk(s.win_mu);
@@ -3237,6 +3335,7 @@ void host_window_main() {
             b.done = done;
             s.p_reading = -1;
         }
+        live_window();
         if (s.win_title_dirty.exchange(false)) {
             std::string t;
             {
@@ -3255,6 +3354,7 @@ void host_window_main() {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
             std::fprintf(stderr, "[GFX] window closed: exiting\n");
+            tw_settings_save();
             recomp_exit_hook_run("window");
             std::fflush(stdout);
             std::fflush(stderr);
@@ -3276,8 +3376,7 @@ void host_window_main() {
             const bool down = ev.type == SDL_EVENT_KEY_DOWN;
             if (down && !ev.key.repeat &&
                 (ev.key.key == SDLK_F11 || (ev.key.key == SDLK_RETURN && (ev.key.mod & SDL_KMOD_ALT)))) {
-                const bool fs = (SDL_GetWindowFlags(s.window) & SDL_WINDOW_FULLSCREEN) != 0;
-                SDL_SetWindowFullscreen(s.window, !fs);
+                set_window_mode(live.window_now == kTwWindowed ? kTwBorderless : kTwWindowed);
                 break;
             }
             if (const int vk = vk_of(ev.key.key)) xbox_InputKeySet(vk, down ? 1 : 0);
@@ -3687,9 +3786,14 @@ void host_present(Target &t) {
     const uint64_t now = now_ms();
     if (!s.win_t0) s.win_t0 = now;
     if (now - s.win_t0 >= 1000) {
-        char tb[96];
-        std::snprintf(tb, sizeof tb, "Tiger Woods PGA TOUR 2005 | %ux%u | FPS: %.1f", t.sw, t.sh,
-                      s.win_flips * 1000.0 / static_cast<double>(now - s.win_t0));
+        if (live.fps < 0) {   // TW05_FPS=0: the bare name
+            const char *v = std::getenv("TW05_FPS");
+            live.fps = v && *v == '0' ? 0 : 1;
+        }
+        char tb[96] = "Tiger Woods PGA TOUR 2005";
+        if (live.fps)
+            std::snprintf(tb, sizeof tb, "Tiger Woods PGA TOUR 2005 | %ux%u | FPS: %.1f", t.sw, t.sh,
+                          s.win_flips * 1000.0 / static_cast<double>(now - s.win_t0));
         {
             std::lock_guard<std::mutex> lk(s.win_mu);
             s.win_title = tb;
@@ -4141,6 +4245,37 @@ extern "C" void tw_gfx_main_thread(void) {
     for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));   // no window: stay up
 }
 
+float tw_gfx_parse_scale(const char *rs) {
+    if (!rs || !*rs) return 1.0f;
+    static const struct { const char *name; float scale; } kNamed[] = {
+        {"native", 1.0f}, {"720p", 1.5f}, {"1080p", 2.25f}, {"1440p", 3.0f}, {"4k", 4.5f}, {"2160p", 4.5f}};
+    for (const auto &n : kNamed)
+        if (SDL_strcasecmp(rs, n.name) == 0) return n.scale;
+    const float scale = static_cast<float>(std::atof(rs));
+    return scale >= 1.0f ? std::min(scale, 6.0f) : 1.0f;
+}
+
+void tw_gfx_set_frame(float scale, bool wide, bool full_frame) {
+    std::lock_guard<std::mutex> lk(live.mu);
+    live.scale = scale;
+    live.wide = wide;
+    live.full = full_frame;
+    live.frame = true;
+}
+void tw_gfx_set_aniso(int level) { live.aniso = std::max(1, level); }
+void tw_gfx_set_vsync(bool on) { live.vsync = on ? 1 : 0; }
+void tw_gfx_set_window_mode(int mode) {
+    live.window_now = mode;
+    live.window = mode;
+}
+int tw_gfx_window_mode() {
+    if (const int m = live.window_now; m >= 0) return m;
+    const char *v = std::getenv("RECOMP_FULLSCREEN");
+    if (!v || !*v || *v == '0') return kTwWindowed;
+    return SDL_strcasecmp(v, "exclusive") == 0 ? kTwFullscreen : kTwBorderless;
+}
+void tw_gfx_set_fps_title(bool on) { live.fps = on ? 1 : 0; }
+
 extern "C" void tw_gfx_init(void) {
     const char *mode = std::getenv("TW05_GFX");
     if (mode && std::strcmp(mode, "soft") == 0) {
@@ -4149,19 +4284,7 @@ extern "C" void tw_gfx_init(void) {
     }
     // RECOMP_RES_SCALE: internal resolution, as a factor of the guest's
     // 480 lines or a name (native, 720p, 1080p, 1440p, 4k).
-    const char *rs = std::getenv("RECOMP_RES_SCALE");
-    float scale = 1.0f;
-    if (rs && *rs) {
-        static const struct { const char *name; float scale; } kNamed[] = {
-            {"native", 1.0f}, {"720p", 1.5f}, {"1080p", 2.25f}, {"1440p", 3.0f},
-            {"4k", 4.5f}, {"2160p", 4.5f}};
-        bool named = false;
-        for (const auto &n : kNamed)
-            if (SDL_strcasecmp(rs, n.name) == 0) { scale = n.scale; named = true; }
-        if (!named) scale = static_cast<float>(std::atof(rs));
-        if (!(scale >= 1.0f)) scale = 1.0f;
-        if (scale > 6.0f) scale = 6.0f;
-    }
+    const float scale = tw_gfx_parse_scale(std::getenv("RECOMP_RES_SCALE"));
     s.scale = scale;
     {
         const char *ws = std::getenv("RECOMP_WIDESCREEN");

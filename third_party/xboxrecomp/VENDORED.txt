@@ -446,3 +446,6 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     leaves the last flip at the count rather than the missed target. The
     old lead made every flip run out its 2 s timeout (0.5 flips/s) for
     minutes after a mode set: leaving the attract demo, and at boot.
+  src/kernel/nv2a_pb_exec.c (MIT): nv2a_pb_exec_set_flip_pacing changes
+    RECOMP_FLIP_PACING's mode while the title runs (the game's in-menu
+    settings screen).

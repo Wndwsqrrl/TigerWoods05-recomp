@@ -5,6 +5,7 @@
 //   save_dir  emulated T:/U: root (default: saves)
 //
 // RECOMP_HEADLESS=1: no window (boot tests).
+// tw2005.env in the working directory holds KEY=VALUE switches (settings.cpp).
 //
 // Android: no arguments. The data root (game_data/, saves/, mods/, assets/)
 // is TW05_DATA_ROOT, else the app's external files directory
@@ -23,6 +24,8 @@
 #include <fstream>
 #include <string>
 #include <vector>
+
+#include "runtime/settings.h"
 
 #if defined(__ANDROID__)
 #include <SDL3/SDL.h>
@@ -224,16 +227,6 @@ void android_enter_data_root() {
     std::freopen(log.c_str(), "w", stdout);
     std::freopen(log.c_str(), "a", stderr);
     std::printf("[BOOT] data root %s%s\n", root.string().c_str(), ec ? " (not usable)" : "");
-    // tw2005.env: KEY=VALUE lines (# comments), the way to set RECOMP_* /
-    // TW05_* switches without a shell. They win over the title defaults.
-    std::ifstream env(root / "tw2005.env");
-    for (std::string line; std::getline(env, line);) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        const size_t eq = line.find('=');
-        if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
-        setenv(line.substr(0, eq).c_str(), line.substr(eq + 1).c_str(), 1);
-        std::printf("[BOOT] env %s\n", line.c_str());
-    }
 }
 
 // The guest thread: lifted code recurses on the native stack, so it gets far
@@ -259,6 +252,14 @@ int main(int argc, char **argv) {
 #endif
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
+    // RECOMP_* / TW05_* switches without a shell, and what the in-game PC
+    // SETTINGS screen chose. They win over the title defaults; on a desktop
+    // the process environment wins over them.
+#if defined(__ANDROID__)
+    tw_settings_load_env(true);
+#else
+    tw_settings_load_env(false);
+#endif
     tw_async_log_start();   // TW05_SYNC_LOG=1: write directly
     apply_title_defaults();
 

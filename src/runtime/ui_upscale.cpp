@@ -10,6 +10,9 @@
 // blend, so alpha edges stay as crisp as the source's and colours outside
 // the original palette never appear.
 #include "ui_upscale.h"
+#include "settings.h"
+
+#include <atomic>
 
 #include <cstdlib>
 #include <cstring>
@@ -98,19 +101,23 @@ struct Cache {
     size_t bytes = 0;
 };
 Cache &cache() { static Cache c; return c; }
+std::atomic<int> g_factor{-1};   // -1: RECOMP_UI_UPSCALE not read yet
 constexpr size_t kCacheCap = 384u << 20;   // dropped whole when exceeded
 
 }  // namespace
 
 int tw_ui_upscale_factor() {
-    static const int f = [] {
+    int f = g_factor.load(std::memory_order_relaxed);
+    if (f < 0) {
         const char *v = std::getenv("RECOMP_UI_UPSCALE");
-        if (!v || !*v) return 4;
-        const int n = std::atoi(v);
-        return n >= 4 ? 4 : n >= 2 ? 2 : 0;
-    }();
+        const int n = v && *v ? std::atoi(v) : 4;
+        f = n >= 4 ? 4 : n >= 2 ? 2 : 0;
+        g_factor = f;
+    }
     return f;
 }
+
+void tw_ui_upscale_set(int factor) { g_factor = factor >= 4 ? 4 : factor >= 2 ? 2 : 0; }
 
 const std::vector<uint8_t> &tw_ui_upscale(uint64_t hash, const uint8_t *rgba, uint32_t w, uint32_t h,
                                           int factor) {

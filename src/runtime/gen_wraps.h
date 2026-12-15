@@ -191,6 +191,15 @@ void (sub_002533BB)(void);
 #define TW05_WRAP_000EB560_void sub_000EB560_gen(void)
 #define TW05_WRAP_000EB560_ (sub_000EB560)()
 void (sub_000EB560)(void);
+/* The front end's way into the title, and the movie player (pc_menu.cpp) */
+#define sub_00111E90(x) TW05_WRAP_00111E90_##x
+#define TW05_WRAP_00111E90_void sub_00111E90_gen(void)
+#define TW05_WRAP_00111E90_ (sub_00111E90)()
+void (sub_00111E90)(void);
+#define sub_00175890(x) TW05_WRAP_00175890_##x
+#define TW05_WRAP_00175890_void sub_00175890_gen(void)
+#define TW05_WRAP_00175890_ (sub_00175890)()
+void (sub_00175890)(void);
 /* The title's other XOnline / XNet entry points: traced, not answered. */
 #include "live_trace_wraps.h"
 

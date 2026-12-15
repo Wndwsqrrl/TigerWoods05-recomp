@@ -6,6 +6,9 @@
 // chain and gives it anisotropic filtering.
 
 #include "tex_replace.h"
+#include "settings.h"
+
+#include <atomic>
 
 #include <SDL3/SDL.h>
 
@@ -39,7 +42,7 @@ Folder g_mods;                  // <mods>/textures
 Folder g_prompts[kStyles];      // assets/prompts_<style>; [0] unused
 std::mutex g_mu;
 std::unordered_map<uint64_t, std::unique_ptr<TexReplacement>> g_loaded[kStyles];
-int g_mode = -1;                // -1 auto, else a fixed style
+std::atomic<int> g_mode{-1};    // -1 auto, else a fixed style
 fs::path g_load_dir[kStyles];   // assets/prompts_<style>/load; [0] unused
 std::string g_load_pending;     // "<lang>_<index>" opened, picture not yet seen
 
@@ -79,7 +82,7 @@ void init() {
     g_mode = !p || !*p || !std::strcmp(p, "auto") ? -1 : !std::strcmp(p, "ps") ? 1 : 0;
     std::fprintf(stderr, "[TEX] %zu mod texture(s), %zu PlayStation prompt(s), prompts %s\n",
                  g_mods.files.size(), g_prompts[1].files.size(),
-                 g_mode < 0 ? "auto (port 0)" : g_mode ? "ps" : "xbox");
+                 g_mode < 0 ? "auto (port 0)" : g_mode > 0 ? "ps" : "xbox");
 }
 
 // Decodes a PNG to RGBA bytes; nullptr if it does not load.
@@ -108,8 +111,13 @@ std::unique_ptr<TexReplacement> load_png(const fs::path &file, bool mod) {
 
 int tw_tex_style(void) {
     std::call_once(g_once, init);
-    if (g_mode >= 0) return g_mode;
+    if (const int m = g_mode; m >= 0) return m;
     return tw_input_port0_playstation() ? 1 : 0;
+}
+
+void tw_tex_set_prompts(int mode) {
+    std::call_once(g_once, init);
+    g_mode = mode < 0 ? -1 : mode ? 1 : 0;
 }
 
 void tw_tex_note_load_screen(const char *lang, int index) {
@@ -127,7 +135,7 @@ const TexReplacement *tw_tex_replacement(uint64_t hash, int style, uint32_t w, u
     std::lock_guard lk(g_mu);   // only on a (re)decode, never per draw
     const fs::path *file = nullptr;
     bool mod = false;
-    if (auto it = g_mods.files.find(hash); it != g_mods.files.end()) {
+    if (auto it = g_mods.files.find(hash); it != g_mods.files.end() && tw_mods_on()) {
         file = &it->second;
         mod = true;
     } else if (auto jt = g_prompts[style].files.find(hash); jt != g_prompts[style].files.end()) {

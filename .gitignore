@@ -11,6 +11,10 @@ music/
 # Generated recompilation output
 recomp_gen/
 
+# Local switches, written by the in-game PC SETTINGS screen
+tw2005.env
+tw2005.env.tmp
+
 # Build directories & logs
 build/
 build-*/

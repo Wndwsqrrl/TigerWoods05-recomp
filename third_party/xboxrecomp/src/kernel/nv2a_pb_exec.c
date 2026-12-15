@@ -4741,15 +4741,25 @@ void nv2a_pb_exec_walk_begin(void)
  * variable and store the same values, the edge flag before the mode, so the
  * race costs at most a second log line. No Interlocked: tests link the
  * executor without the platform layer (tests/nv2a_ffp_backend). */
+static volatile int s_flip_pacing = -1;
+
+/* Change it while the title runs: 0 off, 1 on, 2 edge. A flip already held
+ * is released by its own target or timeout. */
+void nv2a_pb_exec_set_flip_pacing(int mode)
+{
+    s_flip_hold.edge = mode == 2;
+    s_flip_pacing = mode < 0 ? 0 : mode > 2 ? 1 : mode;
+}
+
 int nv2a_pb_exec_flip_pacing(void)
 {
-    static volatile int mode = -1;
+    int mode = s_flip_pacing;
     if (mode < 0) {
         const char *e = getenv("RECOMP_FLIP_PACING");
         int m = (!e || !*e || !strcmp(e, "0")) ? 0
                 : !strcmp(e, "edge") ? 2 : 1;
         s_flip_hold.edge = m == 2;
-        mode = m;
+        s_flip_pacing = mode = m;
         if (e)
             fprintf(stderr, "  [GPU] flip pacing %s (RECOMP_FLIP_PACING=%s)\n",
                     m == 0 ? "off" : m == 2 ? "edge" : "on", e);

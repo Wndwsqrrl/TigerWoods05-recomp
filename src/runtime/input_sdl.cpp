@@ -20,6 +20,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "settings.h"
 #include "tex_replace.h"
 
 extern "C" int tw_gfx_in_world(void);   // gfx_nv2a.cpp
@@ -88,7 +89,8 @@ std::atomic<int> g_port0_ps{0};
 std::atomic<bool> g_port0_open{false};
 bool g_sdl_ok = false;
 std::chrono::steady_clock::time_point g_next_scan{};
-float g_deadzone = 0.08f;
+std::atomic<float> g_deadzone{0.08f};
+std::atomic<int> g_spin{-2};   // TW05_SPIN_LAYOUT: -1 as the prompts, 0 ps2, 1 xbox; -2 not read yet
 
 // Touch pad as port 0 (caller holds g_lock for the packet state).
 uint32_t g_touch_packet = 0;
@@ -121,11 +123,12 @@ void stick(int16_t sx, int16_t sy, int16_t &ox, int16_t &oy) {
     const float x = std::max(-1.0f, sx / 32767.0f);
     const float y = std::max(-1.0f, -sy / 32767.0f);
     const float mag = std::sqrt(x * x + y * y);
-    if (mag <= g_deadzone) {
+    const float dz = g_deadzone.load(std::memory_order_relaxed);
+    if (mag <= dz) {
         ox = oy = 0;
         return;
     }
-    const float scale = std::min(1.0f, (mag - g_deadzone) / (1.0f - g_deadzone)) / mag;
+    const float scale = std::min(1.0f, (mag - dz) / (1.0f - dz)) / mag;
     ox = static_cast<int16_t>(std::lround(std::clamp(x * scale, -1.0f, 1.0f) * 32767.0f));
     oy = static_cast<int16_t>(std::lround(std::clamp(y * scale, -1.0f, 1.0f) * 32767.0f));
 }
@@ -205,12 +208,12 @@ XboxGamepad read_pad(SDL_Gamepad *pad) {
     // "In play" is a course drawn in the last half second (tw_gfx_in_world).
     const bool ps = tw_tex_style() == 1;
     const bool menu_ps = ps && !tw_gfx_in_world();
-    const bool play_ps = ps && !menu_ps;
+    const bool l1_spin = tw_gfx_in_world() && tw_input_spin() == 0;   // TW05_SPIN_LAYOUT
     g.bAnalogButtons[kB] = analog(menu_ps ? SDL_GAMEPAD_BUTTON_NORTH : SDL_GAMEPAD_BUTTON_EAST);
     g.bAnalogButtons[kX] = analog(SDL_GAMEPAD_BUTTON_WEST);
     g.bAnalogButtons[kY] = analog(menu_ps ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_NORTH);
-    g.bAnalogButtons[kBlack] = analog(play_ps ? SDL_GAMEPAD_BUTTON_LEFT_SHOULDER : SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-    g.bAnalogButtons[kWhite] = analog(play_ps ? SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER : SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    g.bAnalogButtons[kBlack] = analog(l1_spin ? SDL_GAMEPAD_BUTTON_LEFT_SHOULDER : SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    g.bAnalogButtons[kWhite] = analog(l1_spin ? SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER : SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
     g.bAnalogButtons[kLTrig] = trigger_to_byte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
     g.bAnalogButtons[kRTrig] = trigger_to_byte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
 
@@ -266,6 +269,18 @@ bool hold_file(XboxGamepad &g) {
 }
 
 }  // namespace
+
+void tw_input_set_deadzone(float dz) { g_deadzone = std::clamp(dz, 0.0f, 0.5f); }
+void tw_input_set_spin(int layout) { g_spin = layout; }
+int tw_input_spin() {
+    int v = g_spin;
+    if (v == -2) {
+        const char *e = std::getenv("TW05_SPIN_LAYOUT");
+        v = !e ? -1 : !std::strcmp(e, "ps2") ? 0 : !std::strcmp(e, "xbox") ? 1 : -1;
+        g_spin = v;
+    }
+    return v >= 0 ? v : tw_tex_style() == 1 ? 0 : 1;
+}
 
 // Toolkit keyboard fallback (keyboard.c / input_map.c, MIT). Port 0 only.
 extern "C" int xbox_InputKeyboardPoll(XboxInputState *out);

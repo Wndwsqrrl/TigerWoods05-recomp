@@ -90,6 +90,8 @@ set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0008.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0009.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0016.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0022.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0029.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0030.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0039.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0044.c
@@ -116,6 +118,8 @@ add_library(tw05_runtime OBJECT
     src/runtime/vfs_io.cpp
     src/runtime/tex_replace.cpp
     src/runtime/ui_upscale.cpp
+    src/runtime/settings.cpp
+    src/runtime/pc_menu.cpp
     src/runtime/xonline_signin.cpp
     src/runtime/save_sign.cpp
     src/runtime/xonline_offline.cpp

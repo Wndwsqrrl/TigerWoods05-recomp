@@ -17,6 +17,9 @@
 // the disc does not have are added: a directory listing of D:\<dir> shows the
 // disc's entries, then the mod folder's that the disc lacks.
 
+#include "settings.h"
+
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -92,7 +95,7 @@ std::string mod_key(const char *rel) {
 }
 
 int mods_redirect(const char *xbox_path, const char *rel, host_char *buf, host_dword size) {
-    if (!rel || !buf || !size) return 0;
+    if (!rel || !buf || !size || !tw_mods_on()) return 0;
     const std::string key = mod_key(rel);
     auto it = g_mods.find(key);
     if (it == g_mods.end()) {
@@ -111,7 +114,7 @@ int mods_redirect(const char *xbox_path, const char *rel, host_char *buf, host_d
 // A game_data directory being listed: list the matching mod directory after
 // it, so files only the mod folder has show up in the title's searches.
 int mods_dir_overlay(const host_char *host_dir, host_char *buf, host_dword size) {
-    if (!host_dir || !buf || !size) return 0;
+    if (!host_dir || !buf || !size || !tw_mods_on()) return 0;
     const std::string dir = lower_generic(fs::path(host_dir));
     if (dir.compare(0, g_game_root.size(), g_game_root) != 0) return 0;
     if (dir.size() > g_game_root.size() && dir[g_game_root.size()] != '/') return 0;
@@ -133,6 +136,8 @@ bool env_on(const char *name) {
     const char *v = std::getenv(name);
     return v && *v && *v != '0';
 }
+
+std::atomic<int> g_mods_on{-1};   // -1: TW05_MODS not read yet
 
 // Logs each distinct path once.
 void path_log_hook(const char *xbox_path) {
@@ -173,6 +178,17 @@ void read_log_hook(const char *host_path, unsigned long long offset, unsigned lo
     std::fprintf(stderr, "[RD] %s @%llu +%lu\n", name, offset, length);
 }
 }  // namespace
+
+void tw_mods_set(bool on) { g_mods_on = on ? 1 : 0; }
+bool tw_mods_on() {
+    int v = g_mods_on.load(std::memory_order_relaxed);
+    if (v < 0) {   // TW05_MODS=0: the disc as it is
+        const char *e = std::getenv("TW05_MODS");
+        v = e && *e == '0' ? 0 : 1;
+        g_mods_on = v;
+    }
+    return v != 0;
+}
 
 extern "C" void tw_vfs_init(const char *game_dir, const char *mods_dir) {
     if (env_on("TW05_READ_LOG")) g_xbox_read_hook = read_log_hook;
