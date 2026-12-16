@@ -21,7 +21,8 @@
 //   0F/10 imm32  push          1A  pick [n]      41  duplicate   42  drop
 //   43 off32     call          44  return        3F  jump if 0   40  jump
 //   6F           text n        57 off32 idx16    address of a member
-//   0B           call the title: result, command, args..., argc
+//   0B           call the title: result, command, args..., argc; leaves the
+//                result with the args on it, for the caller to drop
 
 #include "settings.h"
 
@@ -58,7 +59,8 @@ constexpr uint32_t kListScreen = 0;
 constexpr uint32_t kSetupFromList = 0x3438 - 0x44;   // both screens are in one block
 
 // Commands of our own; the title's are small numbers.
-constexpr uint32_t kCmdMode = 0x54570001, kCmdStart = 0x54570002, kCmdRead = 0x54570003, kCmdStore = 0x54570004;
+constexpr uint32_t kCmdMode = 0x54570001, kCmdStart = 0x54570002, kCmdRead = 0x54570003, kCmdStore = 0x54570004,
+                   kCmdKeep = 0x54570005;
 
 bool g_pc = false;        // Game Setup is showing PC SETTINGS
 uint32_t g_setup = 0;     // its base
@@ -164,8 +166,15 @@ bool patch_setup(uint32_t b) {
     Code read(0x96A8);
     read.op({0x41}).push(kCmdRead).pick(-4).push(1).op({0x0B, 0x42}).push(1).op({0x3F, 0x44}).jump(0xE6E7);
     Code store(read.end());
-    store.op({0x41}).push(kCmdStore).pick(-6).pick(-6).push(2).op({0x0B, 0x42, 0x42}).push(1).op({0x3F, 0x44});
+    store.op({0x41}).push(kCmdStore).pick(-6).pick(-6).push(2).op({0x0B, 0x42, 0x42});
+    // Ours: return, or first have the title fill the rows in again.
+    Code ours(store.end() + 6);   // after the jump over it
+    ours.op({0x41}).push(kCmdKeep).push(0).op({0x0B}).push(1).op({0x3F, 0x44});
+    ours.op({0x41}).pick(-3).call(0xF164).op({0x42, 0x42, 0x44});
+    store.push(static_cast<uint32_t>(ours.b.size())).op({0x3F});
+    store.b.insert(store.b.end(), ours.b.begin(), ours.b.end());
     store.jump(0xEEA2);
+    if (store.end() > 0x9988) return false;
     start.write(b);
     read.write(b);
     store.write(b);
@@ -251,9 +260,15 @@ uint32_t on_read(uint32_t obj) {
     return 1;
 }
 
+bool g_refresh = false;   // the last store changed other rows too
 uint32_t on_store(uint32_t row, uint32_t value) {
     if (!g_pc) return 0;
+    std::vector<int> before;
+    for (int i = 0; i < tw_settings_count(); ++i) before.push_back(tw_settings_get(i));
     tw_settings_set(static_cast<int>(row), static_cast<int>(value) - 1);
+    g_refresh = false;
+    for (int i = 0; i < tw_settings_count(); ++i)
+        if (i != static_cast<int>(row) && tw_settings_get(i) != before[static_cast<size_t>(i)]) g_refresh = true;
     tw_settings_save();
     return 1;
 }
@@ -281,12 +296,13 @@ extern "C" void sub_00111E90(void) {
                    args = rd32(sp + 20), result = rd32(sp + 24);
     static const bool trace = std::getenv("TW05_MENU_TRACE") != nullptr;
     if (trace) std::fprintf(stderr, "[MENUCB] cmd %u group %08X screen %08X argc %u a0 %08X\n", cmd, rd32(sp + 8), rd32(sp + 12), argc, argc && args ? rd32(args) : 0);
-    if (cmd >= kCmdMode && cmd <= kCmdStore) {
+    if (cmd >= kCmdMode && cmd <= kCmdKeep) {
         uint32_t r = 0;
         if (cmd == kCmdMode) g_pc = rd32(args) != 0;
         if (cmd == kCmdStart) on_start(rd32(args));
         if (cmd == kCmdRead) r = on_read(rd32(args));
         if (cmd == kCmdStore) r = on_store(rd32(args), rd32(args + 4));
+        if (cmd == kCmdKeep) r = g_refresh ? 0 : 1;
         wr32(result, r);
         g_eax = r;
         g_esp = sp + 4;

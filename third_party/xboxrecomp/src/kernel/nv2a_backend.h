@@ -148,8 +148,10 @@ typedef struct {
 } Nv2aProgramBatch;
 
 typedef struct {
-    const Nv2aVertex  *vertices;    /* triangle list: count is a multiple of 3 */
+    const Nv2aVertex  *vertices;    /* a triangle list (count a multiple of 3)... */
     uint32_t           count;
+    const uint32_t    *indices;     /* ...or, when set, the vertices this list of */
+    uint32_t           index_count; /* triangles picks from (some may be unused) */
     const Nv2aTexture *texture;     /* NULL: untextured */
     const Nv2aRenderState *state;
     /* The title's register combiners, or NULL before it programmed any (then

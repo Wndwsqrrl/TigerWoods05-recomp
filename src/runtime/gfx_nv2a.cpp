@@ -542,6 +542,7 @@ struct Target {
     // started: changed by completion time means the title reused the memory.
     uint32_t rb_w = 0, rb_h = 0;
     uint64_t rb_pre_hash = 0;
+    uint64_t bind_flip = 0, rb_flip = 0;   // flip_no when last bound for drawing / read back
     // The clips this frame's draws used (not its clears, which cover the
     // whole buffer), with how many draws each: the one most draws used is
     // the picture the title meant to show. TW05 also draws a 255x255 pass at
@@ -1709,6 +1710,7 @@ Target *bind_target(const Nv2aSurface *surf, uint32_t zeta_va) {
     }
     t.ext_w = std::min(t.width, std::max(t.ext_w, surf->width));
     t.ext_h = std::min(t.height, std::max(t.ext_h, surf->height));
+    t.bind_flip = s.flip_no;
     gl.glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
     // A second colour target drawn with the frame's zeta surface (MLB 2K5's
     // player lighting buffer) depth-tests against that frame's depth, not a
@@ -2681,7 +2683,7 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     ++s.render_seq;
     ++s.st_draws;
     ++s.fc.draws;
-    s.st_tris += b->count / 3;
+    s.st_tris += (b->indices ? b->index_count : b->count) / 3;
     Target *t = bind_target(surf, b->state->zeta_va);
     if (!t) return;
     gl.glUseProgram(s.program);
@@ -2829,7 +2831,18 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     }
     flush_state();
     const size_t voff = ring_put(s.vring, b->vertices, b->count * sizeof(Nv2aVertex), sizeof(Nv2aVertex));
-    gl.glDrawArrays(GL_TRIANGLES, static_cast<GLint>(voff / sizeof(Nv2aVertex)), static_cast<GLsizei>(b->count));
+    const uint32_t vfirst = static_cast<uint32_t>(voff / sizeof(Nv2aVertex));
+    if (b->indices) {
+        // Rebased here: glDrawElementsBaseVertex is not in GLES 3.0.
+        static std::vector<uint32_t> idx;
+        idx.resize(b->index_count);
+        for (uint32_t i = 0; i < b->index_count; ++i) idx[i] = b->indices[i] + vfirst;
+        const size_t ioff = ring_put(s.iring, idx.data(), idx.size() * 4u, 4);   // binds into vao
+        gl.glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(b->index_count), GL_UNSIGNED_INT,
+                          reinterpret_cast<const void *>(ioff));
+    } else {
+        gl.glDrawArrays(GL_TRIANGLES, static_cast<GLint>(vfirst), static_cast<GLsizei>(b->count));
+    }
     t->dirty = true;
     { const double dms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_draw).count(); s.st_draw_ms += dms; s.fc.draw_ms += dms; }
 }
@@ -3065,6 +3078,11 @@ void be_present_sync() {
         if (cur != s.targets.end() && cur->second.fbo) host_present(cur->second);
         for (auto &[va, t] : s.targets) {
             if (!t.dirty) continue;
+            // A target redrawn every few frames is read back every eighth:
+            // anything that needs its pixels in guest memory sooner asks
+            // (readback), and one the title stops drawing follows at once.
+            if (s.async_rb && s.flip_no - t.bind_flip < 4 && s.flip_no - t.rb_flip < 8) continue;
+            t.rb_flip = s.flip_no;
             if (s.async_rb) readback_async(va, t);
             else readback(va);
         }

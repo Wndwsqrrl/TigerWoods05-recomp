@@ -18,6 +18,14 @@ extern __declspec(thread) uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_e
 }
 void tw_async_log_drain();
 
+// Laptops with two GPUs run an OpenGL program on the integrated one unless it
+// exports these (NVIDIA Optimus, AMD PowerXpress). Windows' own per-app
+// graphics setting still decides over them.
+extern "C" {
+__declspec(dllexport) DWORD NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+
 namespace {
 
 // Asynchronous stdout/stderr (tw_async_log_start).

@@ -2256,6 +2256,11 @@ static int s_xf_no_tex;
 static Nv2aVertex *s_bverts;     /* about 5.5 MB: allocated by the first vertex */
 static uint32_t   s_bcount;
 
+/* An indexed batch: the transformed vertices sit in s_bverts once each and
+ * s_bidx lists the triangles; only clipped ones add vertices of their own. */
+static int        s_bindexed;
+static uint32_t  *s_bidx, s_bidx_n;
+
 static Nv2aVertex *backend_slot(void)
 {
     if (!s_bverts
@@ -2399,16 +2404,24 @@ static void backend_flush(int textured)
     Nv2aTexture stex[4];
     Nv2aBatch batch;
 
-    if (!s_bcount)
+    if (!s_bcount || (s_bindexed && !s_bidx_n)) {
+        s_bcount = 0;
+        s_bindexed = 0;
         return;
+    }
     backend_batch(&batch, &surf, &rs, &tex, textured);
     if (textured)
         backend_stage_textures(&batch, stex);
     batch.vertices = s_bverts;
     batch.count = s_bcount;
+    if (s_bindexed) {
+        batch.indices = s_bidx;
+        batch.index_count = s_bidx_n;
+    }
     s_backend->draw(&surf, &batch);
-    s_gpu.tris_drawn += s_bcount / 3;
+    s_gpu.tris_drawn += (s_bindexed ? s_bidx_n : s_bcount) / 3;
     s_bcount = 0;
+    s_bindexed = 0;
     note_drawn();
 }
 
@@ -2999,6 +3012,17 @@ static DWORD WINAPI raster_worker(LPVOID arg)
     return 0;
 }
 
+/* The pool's default size. With a back end it only transforms vertices, a
+ * batch at a time: measured on Tiger Woods PGA TOUR 2005's course, one helper
+ * beats none by a quarter, and more lose it again to waking them. The software
+ * rasteriser leaves a few cores for the title and the host. */
+static int raster_pool_default(int cpus)
+{
+    if (backend_draws())
+        return cpus > 2 ? 2 : 1;
+    return cpus - 4;
+}
+
 static int raster_pool_size(void)
 {
     static int init;
@@ -3008,7 +3032,7 @@ static int raster_pool_size(void)
         int n, k;
         init = 1;
         GetSystemInfo(&si);
-        n = e ? atoi(e) : (int)si.dwNumberOfProcessors - 4;
+        n = e ? atoi(e) : raster_pool_default((int)si.dwNumberOfProcessors);
         if (n < 1) n = 1;
         if (n > NV_RASTER_MAX_THREADS) n = NV_RASTER_MAX_THREADS;
         s_pool.n = n;
@@ -3120,6 +3144,13 @@ static void *raster_worker(void *arg)
     return NULL;
 }
 
+static int raster_pool_default(int cpus)      /* as on Windows */
+{
+    if (backend_draws())
+        return cpus > 2 ? 2 : 1;
+    return cpus - 4;
+}
+
 static int raster_pool_size(void)
 {
     static int init;
@@ -3128,9 +3159,7 @@ static int raster_pool_size(void)
         long cpus = sysconf(_SC_NPROCESSORS_ONLN);
         int n, k;
         init = 1;
-        /* Same policy as the Windows branch: leave a few cores for the title
-         * and the host unless the variable says otherwise. */
-        n = e ? atoi(e) : (int)(cpus > 0 ? cpus : 1) - 4;
+        n = e ? atoi(e) : raster_pool_default((int)(cpus > 0 ? cpus : 1));
         if (n < 1) n = 1;
         if (n > NV_RASTER_MAX_THREADS) n = NV_RASTER_MAX_THREADS;
         s_pool.n = n;
@@ -3326,6 +3355,11 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
              * from the 3D scene. */
             if (s_gpu.inline_active && a[3] == b[3] && a[3] == c[3])
                 o[0].rhw = o[1].rhw = o[2].rhw = 1.0f;
+            if (s_bindexed) {
+                s_bidx[s_bidx_n++] = s_bcount;
+                s_bidx[s_bidx_n++] = s_bcount + 1;
+                s_bidx[s_bidx_n++] = s_bcount + 2;
+            }
             s_bcount += 3;
         }
         return;
@@ -3625,6 +3659,78 @@ static LONG xf_take_chunk(void)
 #endif
 }
 
+/* Indexed batches: unique vertex u in the back end's layout, and where it
+ * lies for raster_xf_clipped's tests. A triangle of XF_IN vertices needs no
+ * clipping; one whose vertices are all behind the same plane is not drawn. */
+enum { XF_IN = 1, XF_BEHIND_W = 2, XF_BEHIND_NEAR = 4 };
+static uint8_t  *s_xf_ok;
+static uint32_t *s_xf_pos;          /* slot -> u */
+static int       s_xf_near_z = -1;
+
+static void xf_convert(uint32_t u)
+{
+    const Nv2aVshOutput *v = &s_xf[s_xf_uniq[u]];
+    const float w = v->pos[3], d0 = w - NV_CLIP_W;
+    const float d1 = s_xf_near_z ? v->pos[2] * w - s_xf_o[2] * w : 0.0f;
+    const float xy = v->pos[0] + v->pos[1];
+
+    if (d0 - d0 != 0.0f || d1 - d1 != 0.0f || xy - xy != 0.0f)
+        s_xf_ok[u] = 0;                       /* not finite */
+    else if (d0 >= 0.0f && d1 >= 0.0f)
+        s_xf_ok[u] = XF_IN;
+    else                                      /* w = 1 may be 2D: no near plane */
+        s_xf_ok[u] = (uint8_t)((d0 < 0.0f ? XF_BEHIND_W : 0)
+                             | (d1 < 0.0f && w != 1.0f ? XF_BEHIND_NEAR : 0));
+    backend_from_xf(v, &s_bverts[u]);
+}
+
+/* Set up an indexed batch of nu vertices; 0: draw it as a plain list.
+ * Immediate-mode batches stay lists (see raster_xf_triangle's 2D test). */
+static int xf_index_begin(uint32_t nu)
+{
+    if (s_xf_near_z < 0) {
+        const char *e = getenv("RECOMP_CLIP_NEAR_Z");
+        s_xf_near_z = !(e && e[0] == '0');
+    }
+    if (!backend_draws() || s_gpu.inline_active || s_bcount || !backend_slot())
+        return 0;
+    if (!s_bidx) {
+        s_xf_ok = (uint8_t *)malloc(NV_MAX_INDICES);
+        s_bidx = (uint32_t *)malloc((NV_MAX_INDICES * 3 + NV_BACKEND_MAX_VERTS) * sizeof *s_bidx);
+        if (!s_xf_ok || !s_bidx) {
+            free(s_xf_ok);
+            free(s_bidx);
+            s_xf_ok = NULL;
+            s_bidx = NULL;
+            return 0;
+        }
+    }
+    s_bidx_n = 0;
+    s_bcount = nu;
+    return 1;
+}
+
+/* One triangle of the batch, by position in its index list. */
+static void xf_tri(uint32_t a, uint32_t b, uint32_t c)
+{
+    a = s_xf_alias[a]; b = s_xf_alias[b]; c = s_xf_alias[c];
+    if (s_bindexed) {
+        const uint32_t ua = s_xf_pos[a], ub = s_xf_pos[b], uc = s_xf_pos[c];
+        const int all = s_xf_ok[ua] & s_xf_ok[ub] & s_xf_ok[uc];
+        if (all & (XF_BEHIND_W | XF_BEHIND_NEAR)) {
+            s_gpu.tris_behind++;
+            return;
+        }
+        if (all) {
+            uint32_t *o = &s_bidx[s_bidx_n];
+            o[0] = ua; o[1] = ub; o[2] = uc;
+            s_bidx_n += 3;
+            return;
+        }
+    }
+    raster_xf_clipped(&s_xf[a], &s_xf[b], &s_xf[c]);
+}
+
 static void xf_transform_share(int k, int n)
 {
     const uint32_t todo = s_xf_nuniq - 1;
@@ -3637,8 +3743,11 @@ static void xf_transform_share(int k, int n)
         end = u + NV_XF_CHUNK;
         if (end > 1 + todo)
             end = 1 + todo;
-        for (; u < end; u++)
+        for (; u < end; u++) {
             transform_vertex(s_gpu.idx[s_xf_uniq[u]], &s_xf[s_xf_uniq[u]]);
+            if (s_bindexed)
+                xf_convert(u);
+        }
     }
 }
 
@@ -3856,7 +3965,8 @@ static void raster_batch_program(void)
         }
         if (!s_xf_alias
             && (!(s_xf_alias = (uint32_t *)malloc(NV_MAX_INDICES * sizeof *s_xf_alias))
-             || !(s_xf_uniq = (uint32_t *)malloc(NV_MAX_INDICES * sizeof *s_xf_uniq)))) {
+             || !(s_xf_uniq = (uint32_t *)malloc(NV_MAX_INDICES * sizeof *s_xf_uniq))
+             || !(s_xf_pos = (uint32_t *)malloc(NV_MAX_INDICES * sizeof *s_xf_pos)))) {
             free(s_xf_alias);
             s_xf_alias = NULL;
             return;
@@ -3873,6 +3983,7 @@ static void raster_batch_program(void)
                 continue;
             }
             s_xf_alias[i] = i;
+            s_xf_pos[i] = nu;
             s_xf_uniq[nu++] = i;
             slot_stamp[h] = stamp;
             slot_idx[h] = ix;
@@ -3882,6 +3993,11 @@ static void raster_batch_program(void)
          * one is loaded at all. */
         if (!n || !transform_vertex(s_gpu.idx[0], &s_xf[0]))
             return;                                    /* no program loaded */
+        xf_set_viewport();
+        backend_xf_scales();
+        s_bindexed = dedupe && xf_index_begin(nu);
+        if (s_bindexed)
+            xf_convert(0);
         /* Fixed-function vertices (ffp_vertex, lit_color) only read state,
          * so they run on the pool too; programs when the interpreter allows. */
         if (dedupe && !no_threads && nu >= NV_XF_MT_MIN
@@ -3891,8 +4007,11 @@ static void raster_batch_program(void)
             pool_run(xf_transform_share);
         } else {
             uint32_t u;
-            for (u = 1; u < nu; u++)
+            for (u = 1; u < nu; u++) {
                 transform_vertex(s_gpu.idx[s_xf_uniq[u]], &s_xf[s_xf_uniq[u]]);
+                if (s_bindexed)
+                    xf_convert(u);
+            }
         }
         /* Triangles read each vertex through s_xf_alias (XV below); only the
          * first three are filled in place, for the traces that print them. */
@@ -4002,44 +4121,42 @@ static void raster_batch_program(void)
 
     uint32_t drop_snap = s_gpu.xf_drawn + s_gpu.xf_degenerate
                        + s_gpu.xf_offscreen + s_gpu.tris_behind;
-#define XV(x) (&s_xf[s_xf_alias[x]])
     switch (s_gpu.prim) {
     case NV_PRIM_TRIANGLES:
         for (i = 0; i + 2 < n; i += 3)
-            raster_xf_clipped(XV(i), XV(i+1), XV(i+2));
+            xf_tri(i, i + 1, i + 2);
         break;
     case NV_PRIM_TRIANGLE_STRIP:
         for (i = 0; i + 2 < n; i++) {
             if ((i & 1) && strip_alt_winding())
-                raster_xf_clipped(XV(i+1), XV(i), XV(i+2));
+                xf_tri(i + 1, i, i + 2);
             else
-                raster_xf_clipped(XV(i), XV(i+1), XV(i+2));
+                xf_tri(i, i + 1, i + 2);
         }
         break;
     case NV_PRIM_TRIANGLE_FAN:
     case NV_PRIM_POLYGON:
         for (i = 1; i + 1 < n; i++)
-            raster_xf_clipped(XV(0), XV(i), XV(i+1));
+            xf_tri(0, i, i + 1);
         break;
     case NV_PRIM_QUADS:
         for (i = 0; i + 3 < n; i += 4) {
-            raster_xf_clipped(XV(i), XV(i+1), XV(i+2));
-            raster_xf_clipped(XV(i), XV(i+2), XV(i+3));
+            xf_tri(i, i + 1, i + 2);
+            xf_tri(i, i + 2, i + 3);
         }
         break;
     case NV_PRIM_QUAD_STRIP:
         for (i = 0; i + 3 < n; i += 2) {
-            raster_xf_clipped(XV(i), XV(i+1), XV(i+3));
-            raster_xf_clipped(XV(i), XV(i+3), XV(i+2));
+            xf_tri(i, i + 1, i + 3);
+            xf_tri(i, i + 3, i + 2);
         }
         break;
-#undef XV
     default:
         break;
     }
     /* The batch's triangles, all at once (see xf_queue_push). */
     xf_queue_flush();
-    if (n >= 3 && s_gpu.xf_drawn + s_gpu.xf_degenerate + s_gpu.xf_offscreen
+    if (n >= 3 && !s_bindexed && s_gpu.xf_drawn + s_gpu.xf_degenerate + s_gpu.xf_offscreen
                   + s_gpu.tris_behind == drop_snap)
         trace_dropped_batch(n);
     if (backend_draws())

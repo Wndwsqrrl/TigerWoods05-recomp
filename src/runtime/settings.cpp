@@ -57,15 +57,43 @@ constexpr std::array<float, 5> kScale{1.0f, 1.5f, 2.25f, 3.0f, 4.5f};
 constexpr std::array<float, 5> kAniso{1, 2, 4, 8, 16};
 constexpr std::array<float, 6> kDeadzone{0.0f, 0.05f, 0.08f, 0.12f, 0.16f, 0.20f};
 
-enum { kRes, kWindow, kAspect, kFullFrame, kAf, kUpscale, kPacing, kPrompts, kSpin, kDz, kMods, kIntro, kFps, kRows };
+enum { kPreset, kRes, kWindow, kAspect, kFullFrame, kAf, kUpscale, kPacing, kPrompts, kSpin, kDz, kMods, kIntro, kFps, kRows };
 
 void apply_frame() {
     tw_gfx_set_frame(kScale[static_cast<size_t>(tw_settings_get(kRes))], tw_settings_get(kAspect) == 0,
                      tw_settings_get(kFullFrame) == 0);
 }
 
+// PRESET: the three rows that cost speed, or (DEFAULTS) every row. Measured on
+// the attract demo's course on a 2023 laptop (i7-13620H), pacing off: LOW END
+// 67 fps on two hardware threads, with dips to 33; BALANCED, the default, 73
+// on the integrated GPU; 1440p 70 there. 4K is not in a preset: 54 there, 63
+// on an RTX 4050 with dips to 36.
+enum { kCustom, kLow, kBalanced, kHigh, kDefaults };
+struct Graphics { int res, af, upscale; };
+constexpr Graphics kGraphics[] = {{}, {0, 1, 1}, {2, 4, 0}, {3, 4, 0}};
+constexpr int kKeep = -1;
+constexpr int kDefault[kRows] = {kKeep, 2, kTwWindowed, 0, 0, 4, 0, 0, 0, kKeep, 2, 0, 0, 1};   // in row order
+
+int initial_preset();
+void spin_default();
+void apply_preset(int o) {
+    if (o == kDefaults) {
+        for (int i = 0; i < kRows; ++i)
+            if (kDefault[i] != kKeep) tw_settings_set(i, kDefault[i]);
+        spin_default();
+    } else if (o != kCustom) {
+        tw_settings_set(kRes, kGraphics[o].res);
+        tw_settings_set(kAf, kGraphics[o].af);
+        tw_settings_set(kUpscale, kGraphics[o].upscale);
+    }
+}
+
 const std::vector<Row> &rows() {
     static const std::vector<Row> r = {
+        {"PRESET",
+         {{"CUSTOM", {}}, {"LOW END PC", {}}, {"BALANCED", {}}, {"HIGH END PC", {}}, {"DEFAULTS", {}}},
+         initial_preset, apply_preset},
         {"RESOLUTION",
          {{"NATIVE (480P)", {{"RECOMP_RES_SCALE", "native"}}},
           {"720P", {{"RECOMP_RES_SCALE", "720p"}}},
@@ -158,9 +186,17 @@ const std::vector<Row> &rows() {
     return r;
 }
 
+int initial_preset() {
+    for (int o = kLow; o <= kHigh; ++o)
+        if (rows()[kRes].initial() == kGraphics[o].res && rows()[kAf].initial() == kGraphics[o].af &&
+            rows()[kUpscale].initial() == kGraphics[o].upscale) return o;
+    return kCustom;
+}
+
 struct Values {
     std::array<int, kRows> at{};
     std::array<bool, kRows> changed{};
+    bool spin_auto = false;   // back to following the prompts, which no option says
     Values() {
         for (size_t i = 0; i < at.size(); ++i) at[i] = rows()[i].initial();
     }
@@ -168,6 +204,11 @@ struct Values {
 Values &values() {
     static Values v;
     return v;
+}
+
+void spin_default() {
+    tw_input_set_spin(-1);
+    values().changed[kSpin] = values().spin_auto = true;
 }
 
 bool valid(int row) { return row >= 0 && row < kRows; }
@@ -219,7 +260,10 @@ void tw_settings_set(int row, int option) {
     Values &v = values();
     v.at[static_cast<size_t>(row)] = option;
     v.changed[static_cast<size_t>(row)] = true;
+    if (row == kSpin) v.spin_auto = false;
     rows()[static_cast<size_t>(row)].apply(option);
+    // Any other row makes it a custom set; a preset's own changes do not.
+    v.at[kPreset] = row == kPreset ? option : static_cast<int>(kCustom);
     std::fprintf(stderr, "[SETTINGS] %s: %s\n", tw_settings_label(row), tw_settings_option(row, option));
 }
 
@@ -233,6 +277,7 @@ void tw_settings_save() {
         for (const auto &[k, val] : rows()[static_cast<size_t>(i)].options[static_cast<size_t>(tw_settings_get(i))].env)
             put[k] = val;
     }
+    if (v.changed[kSpin] && v.spin_auto) put["TW05_SPIN_LAYOUT"] = "auto";
     if (put.empty()) return;
     std::vector<std::string> lines;
     {

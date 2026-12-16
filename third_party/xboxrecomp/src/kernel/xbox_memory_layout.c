@@ -1299,8 +1299,15 @@ uint32_t xbox_Nv2aFenceWordVa(void)
     return 0;
 }
 
+/* Set by xbox_Nv2aKick: fences complete as executed (see there). */
+static volatile LONG s_fence_kicked;
+static uint32_t s_fence_done;       /* the executor thread's */
+static int s_fence_done_valid;
+
 static void fence_mirrors_tick(void)
 {
+    if (s_fence_kicked && !s_fence_done_valid)
+        return;
     for (int i = 0; i < g_fence_mirror_count; i++) {
         uint32_t dev, get_ptr;
 
@@ -1321,6 +1328,8 @@ static void fence_mirrors_tick(void)
             uint32_t put =
                 *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].put_off)
                                        + g_memory_offset);
+            if (s_fence_kicked)
+                put = s_fence_done;
             if (*fence != put)
                 *fence = put;
         }
@@ -1465,6 +1474,99 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
  * instead of keeping a host core at full clock doing nothing (on a phone,
  * heat and the thermal throttling that follows). RECOMP_NV2A_SPIN=1: always
  * yield, as before. */
+/* The kickoff without the register handshake, for a title whose KickOff is
+ * replaced (xbox_Nv2aKickWait / xbox_Nv2aKicked). The register version has
+ * the title spin on bit 16 until this thread gets round to clearing it, a
+ * whole host core burnt and, while a segment executes, the title stopped. */
+static CRITICAL_SECTION s_kick_lock;
+static CONDITION_VARIABLE s_kick_cv, s_hold_cv, s_pass_cv;
+static volatile LONG s_flip_held, s_kick, s_kick_seen, s_ack_asleep;
+static volatile LONG s_pass, s_pass_waiters;
+static uint32_t s_kick_put, s_kick_fence;     /* the last xbox_Nv2aKick, under s_kick_lock */
+
+/* Returns when the flush would be acknowledged: at once, except while a flip
+ * is held for its vblank (the console's FLIP_STALL back-pressure). Sleeps,
+ * with the guest CPU given up meanwhile. */
+void xbox_Nv2aKickWait(void)
+{
+    int had;
+    if (!s_flip_held)
+        return;
+    had = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, 238 /* a yield: waiters first */);
+    EnterCriticalSection(&s_kick_lock);
+    while (s_flip_held && !g_nv2a_ack_stop)
+        SleepConditionVariableCS(&s_hold_cv, &s_kick_lock, 2);
+    LeaveCriticalSection(&s_kick_lock);
+    if (had)
+        xbox_GuestCpuJoin();
+}
+
+/* Submit: DMA_PUT = put, with the fence value the GPU will have written once
+ * it has executed up to there. From the first call on, the fence mirrors
+ * (xbox_Nv2aMirrorFence) publish that value when the executor gets there,
+ * not the device's latest one on every pass: called complete early, a
+ * pushbuffer still to run was re-recorded and its return jump re-patched,
+ * and the walk missed PUT and lapped the ring for good. */
+void xbox_Nv2aKick(uint32_t put, uint32_t fence)
+{
+    volatile uint32_t *reg = (volatile uint32_t *)((char *)g_nv2a_memory + NV2A_USER_DMA_PUT);
+    EnterCriticalSection(&s_kick_lock);
+    s_kick_put = put;
+    s_kick_fence = fence;
+    s_fence_kicked = 1;
+    *reg = put;
+    LeaveCriticalSection(&s_kick_lock);
+    s_kick_seen = 1;
+    InterlockedExchange(&s_kick, 1);
+    if (InterlockedCompareExchange(&s_ack_asleep, 0, 0)) {
+        EnterCriticalSection(&s_kick_lock);
+        WakeAllConditionVariable(&s_kick_cv);
+        LeaveCriticalSection(&s_kick_lock);
+    }
+}
+
+/* Wakes the executor and sleeps until it has next published the completion
+ * fences (xbox_Nv2aMirrorFence), which it does between segments: for a title
+ * whose own wait on a fence is replaced. The caller looks again after. */
+void xbox_Nv2aPassWait(void)
+{
+    int had = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, 238);
+    LONG seen;
+    EnterCriticalSection(&s_kick_lock);
+    InterlockedIncrement(&s_pass_waiters);
+    seen = s_pass;
+    s_kick_seen = 1;
+    InterlockedExchange(&s_kick, 1);
+    WakeAllConditionVariable(&s_kick_cv);
+    if (s_pass == seen)
+        SleepConditionVariableCS(&s_pass_cv, &s_kick_lock, 2);
+    InterlockedDecrement(&s_pass_waiters);
+    LeaveCriticalSection(&s_kick_lock);
+    if (had)
+        xbox_GuestCpuJoin();
+}
+
+static void nv2a_pass_done(void)
+{
+    if (!InterlockedCompareExchange(&s_pass_waiters, 0, 0))
+        return;
+    EnterCriticalSection(&s_kick_lock);
+    s_pass++;
+    WakeAllConditionVariable(&s_pass_cv);
+    LeaveCriticalSection(&s_kick_lock);
+}
+
+static void nv2a_flip_held_set(int held)
+{
+    if (held == (int)s_flip_held)
+        return;
+    EnterCriticalSection(&s_kick_lock);
+    s_flip_held = held;
+    if (!held)
+        WakeAllConditionVariable(&s_hold_cv);
+    LeaveCriticalSection(&s_kick_lock);
+}
+
 static void nv2a_ack_pause(int active)
 {
     static int spin = -1;
@@ -1478,6 +1580,16 @@ static void nv2a_ack_pause(int active)
     if (active || !quiet_since)
         quiet_since = now;
     quiet = now - quiet_since;
+    if (!spin && s_kick_seen && quiet >= 100000ull) {
+        EnterCriticalSection(&s_kick_lock);
+        InterlockedExchange(&s_ack_asleep, 1);
+        if (!InterlockedCompareExchange(&s_kick, 0, 0))
+            SleepConditionVariableCS(&s_kick_cv, &s_kick_lock, 1);
+        InterlockedExchange(&s_ack_asleep, 0);
+        LeaveCriticalSection(&s_kick_lock);
+        InterlockedExchange(&s_kick, 0);
+        return;
+    }
     if (spin || quiet < 2000000ull) {
         Sleep(0);
         return;
@@ -1511,6 +1623,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * flips paces only the last. */
         extern int nv2a_pb_exec_flip_poll(void);
         int flip_held = nv2a_pb_exec_flip_poll();
+        nv2a_flip_held_set(flip_held);
         active |= nv2a_ack_busy_bits(flip_held);
         {
             uint32_t put_now = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
@@ -1540,6 +1653,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * The advance now happens after the scan, further down, which is
          * also the only ordering that gives the title real back-pressure. */
         fence_mirrors_tick();
+        nv2a_pass_done();
         dsp_ack_tick();
         poke_tick();
         counter_mirrors_tick();
@@ -1566,7 +1680,15 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             static uint32_t last_put;
             static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
             DWORD now_ms = GetTickCount();
-            uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
+            uint32_t put, put_fence = 0;
+            int put_fenced = 0;
+            EnterCriticalSection(&s_kick_lock);
+            put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
+            if (s_fence_kicked && put == s_kick_put) {
+                put_fence = s_kick_fence;
+                put_fenced = 1;
+            }
+            LeaveCriticalSection(&s_kick_lock);
             if (!flip_held
                     && (put != last_put || (now_ms - last_put_ms) > 2000)) {
                 /* Survey the segment the title just submitted, once. */
@@ -1654,6 +1776,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                                               + NV2A_USER_DMA_GET);
                     *get = put;
                     get_written = put;
+                    if (put_fenced) {
+                        s_fence_done = put_fence;
+                        s_fence_done_valid = 1;
+                    }
                 }
                 last_put = put; last_put_ms = now_ms;
                 /* GET as well as PUT. A title that stops submitting has either
@@ -1712,6 +1838,10 @@ static void xbox_Nv2aAckStart(void)
     dsp_ack_init();
     poke_init();
     g_nv2a_ack_stop = 0;
+    InitializeCriticalSection(&s_kick_lock);
+    InitializeConditionVariable(&s_kick_cv);
+    InitializeConditionVariable(&s_hold_cv);
+    InitializeConditionVariable(&s_pass_cv);
     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
                                      g_nv2a_memory, 0, NULL);
     if (g_nv2a_ack_thread) {

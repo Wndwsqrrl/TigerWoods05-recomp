@@ -15,11 +15,13 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,11 +36,16 @@ int xbox_DpcQueue(uint32_t dpc, uint32_t arg1, uint32_t arg2);
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
 void nv2a_pb_set_software_method_hook(void (*hook)(uint32_t param, const uint32_t *kelvin_regs));
 recomp_func_t recomp_lookup(uint32_t xbox_va);
+int xbox_GuestCpuRelease(int kind, uint32_t where);
+void xbox_GuestCpuJoin(void);
+void xbox_Nv2aKickWait(void);
+void xbox_Nv2aKick(uint32_t put, uint32_t fence);
+void xbox_Nv2aPassWait(void);
 }
 #if defined(_MSC_VER)
-extern "C" __declspec(thread) uint32_t g_esp, g_eax;
+extern "C" __declspec(thread) uint32_t g_esp, g_eax, g_ecx, g_esi;
 #else
-extern "C" thread_local uint32_t g_esp, g_eax;
+extern "C" thread_local uint32_t g_esp, g_eax, g_ecx, g_esi;
 #endif
 
 namespace {
@@ -57,7 +64,10 @@ constexpr uint32_t kRegCallbackCtx = 0x1D90 / 4;
 constexpr uint32_t kTrampolineVa = 0x00000F10;  // below the image: never real code
 constexpr uint32_t kDpcCount = 64;
 constexpr uint32_t kDpcSize = 32;               // KDPC
+constexpr uint32_t kFrameDoneVa = 0x003D3DE8;   // byte the frame-done callback (0x179B30) sets
 uint32_t g_dpc_pool = 0;
+std::mutex g_callback_mu;
+std::condition_variable g_callback_cv;          // a D3D callback has run
 std::atomic<uint32_t> g_dpc_next{0};
 
 volatile uint32_t &guest_word(uint32_t va) {
@@ -79,6 +89,8 @@ void d3d_callback_trampoline() {
         g_esp -= 4; guest_word(g_esp) = 0;     // return address (popped by callee)
         f();
         g_esp += 4;                            // caller pops the argument
+        { std::lock_guard<std::mutex> lk(g_callback_mu); }
+        g_callback_cv.notify_all();
     } else {
         std::fprintf(stderr, "[TW05] D3D callback 0x%08X not in dispatch\n", fn);
     }
@@ -171,6 +183,83 @@ void start_peek_thread() {
     }).detach();
 }
 }  // namespace
+
+// sub_00179BE0: `while (!frame_done);`, half the title's main thread on the
+// course. The flag is set by a D3D callback, so wait for one.
+extern "C" void sub_00179BE0_gen(void);
+extern "C" void sub_00179BE0(void) {
+    if (!guest_byte(kFrameDoneVa)) {
+        // Handed over and queued for, not just lent: a loading thread keeps
+        // its whole turn, as it did against the spin.
+        const int had = xbox_GuestCpuRelease(0, 238);   // as NtYieldExecution does
+        {
+            std::unique_lock<std::mutex> lk(g_callback_mu);
+            while (!guest_byte(kFrameDoneVa)) g_callback_cv.wait_for(lk, std::chrono::milliseconds(2));
+        }
+        if (had) xbox_GuestCpuJoin();
+    }
+    sub_00179BE0_gen();
+}
+
+// sub_00200CD0 (thiscall, ecx = CDevice): KickOff. Sets the PFB flush bit,
+// spins until the GPU clears it, then writes DMA_PUT. There is no cache to
+// flush here, so only the wait that means something stays (a held flip). The
+// deferred path (flag 0x2000) is the title's own.
+extern "C" void sub_00200CD0_gen(void);
+extern "C" void sub_001FD420(void);
+extern "C" void sub_00200CD0(void) {
+    const uint32_t dev = g_ecx, flags = guest_word(dev + 8);
+    if (flags & 0x2000u) {
+        sub_00200CD0_gen();
+        return;
+    }
+    const uint32_t put = guest_word((flags & 4u) ? dev + 0x770 : dev) & 0x0FFFFFFFu;
+    xbox_Nv2aKickWait();
+    g_ecx = guest_word(dev + 0x1C20);                      // the USER registers; +0x40 is DMA_PUT
+    // Times step by 2, and the next one to be used is at +2C: the last fence
+    // in what is being submitted is the one before.
+    xbox_Nv2aKick(put, guest_word(dev + kDevFencePutOff) - 2);
+    g_eax = guest_word(0x0020B190);
+    if (g_eax) {
+        const uint32_t esi = g_esi;
+        g_esi = dev;
+        do {
+            g_esp -= 4;
+            guest_word(g_esp) = 0x00200D39u;
+            sub_001FD420();
+        } while (g_eax);
+        g_esi = esi;
+        guest_word(dev + 8) = guest_word(dev + 8) | 0x2000u;
+    }
+    g_esp += 4;
+}
+
+// sub_00200EB0(time, flags), stdcall: BlockOnTime. Waits until the GPU's
+// fence word reaches `time`; a time not submitted yet is fenced and kicked
+// off first (sub_00200DF0), as the original does. Its own loop then finds
+// nothing left to wait for.
+extern "C" void sub_00200EB0_gen(void);
+extern "C" void sub_00200DF0(void);
+extern "C" void sub_00200EB0(void) {
+    const uint32_t time = guest_word(g_esp + 4), dev = guest_word(kD3dDevicePtrVa);
+    const auto pending = [&] {
+        const uint32_t put = guest_word(dev + kDevFencePutOff);
+        const uint32_t done = guest_word(guest_word(dev + kDevFenceGetPtrOff));
+        return put - time < put - done;
+    };
+    if (pending()) {
+        if (time == guest_word(dev + kDevFencePutOff)) {
+            const uint32_t esi = g_esi;
+            g_esi = dev;
+            g_esp -= 4; guest_word(g_esp) = 0;
+            g_esp -= 4; guest_word(g_esp) = 0x00200EDFu;
+            sub_00200DF0();   // ret 4
+            g_esi = esi;
+        }
+        while (pending()) xbox_Nv2aPassWait();
+    }
+    sub_00200EB0_gen();
+}
 
 // sub_00094800 (cdecl; scene node render callback, reached through the
 // descriptor table at 0x2988BC from sub_000921A0) sorts terrain vertices into

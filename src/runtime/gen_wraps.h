@@ -18,6 +18,27 @@
 #define TW05_WRAP_00094800_ (sub_00094800)()
 void (sub_00094800)(void);
 
+/* sub_00179BE0 (recomp_0030.c): spins until the GPU's frame-done callback
+ * sets a flag; sleeps until it does instead. */
+#define sub_00179BE0(x) TW05_WRAP_00179BE0_##x
+#define TW05_WRAP_00179BE0_void sub_00179BE0_gen(void)
+#define TW05_WRAP_00179BE0_ (sub_00179BE0)()
+void (sub_00179BE0)(void);
+
+/* sub_00200CD0 (recomp_0041.c): D3D's KickOff, without the spin on the
+ * flush bit. */
+#define sub_00200CD0(x) TW05_WRAP_00200CD0_##x
+#define TW05_WRAP_00200CD0_void sub_00200CD0_gen(void)
+#define TW05_WRAP_00200CD0_ (sub_00200CD0)()
+void (sub_00200CD0)(void);
+
+/* sub_00200EB0 (recomp_0041.c): D3D's BlockOnTime, without the spin on the
+ * completion fence. */
+#define sub_00200EB0(x) TW05_WRAP_00200EB0_##x
+#define TW05_WRAP_00200EB0_void sub_00200EB0_gen(void)
+#define TW05_WRAP_00200EB0_ (sub_00200EB0)()
+void (sub_00200EB0)(void);
+
 /* sub_00265801 (recomp_0049.c): XAPI XInputGetCapabilities, answered without
  * a USB round trip. */
 #define sub_00265801(x) TW05_WRAP_00265801_##x

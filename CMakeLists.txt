@@ -94,6 +94,7 @@ set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0029.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0030.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0039.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0041.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0044.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0047.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0049.c

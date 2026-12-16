@@ -449,3 +449,19 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
   src/kernel/nv2a_pb_exec.c (MIT): nv2a_pb_exec_set_flip_pacing changes
     RECOMP_FLIP_PACING's mode while the title runs (the game's in-menu
     settings screen).
+  src/kernel/xbox_memory_layout.c (MIT): submission without register spins,
+    for a title that replaces D3D's KickOff and BlockOnTime. xbox_Nv2aKick
+    writes DMA_PUT with the fence value it completes and wakes the executor;
+    xbox_Nv2aKickWait sleeps only while a flip is held; xbox_Nv2aPassWait
+    sleeps until fences are next published. Once kicks come this way a fence
+    mirror publishes what has been executed, not the device's latest value,
+    and the idle executor sleeps until the next kick (1 ms at most). A title
+    that calls none of these runs as before.
+  src/kernel/nv2a_backend.h, nv2a_pb_exec.c (MIT): batches transformed on
+    the CPU reach the back end indexed (Nv2aBatch indices, index_count; NULL
+    for a plain list): each vertex is converted once, on the pool, and
+    triangles wholly behind the eye or near plane are dropped without
+    clipping. With a back end the pool defaults to two threads, not the CPU
+    count less four.
+  src/kernel/nv2a_pb_scan.c (MIT): the method survey counts only under
+    RECOMP_PB_SCAN, whose report is its one reader.
