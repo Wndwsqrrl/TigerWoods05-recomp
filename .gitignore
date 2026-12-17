@@ -72,6 +72,7 @@ assets/prompts_*/
 scripts/saves_dir.txt
 
 # Signing keys
+/android key/
 *.jks
 *.keystore
 tw2005-signing.properties

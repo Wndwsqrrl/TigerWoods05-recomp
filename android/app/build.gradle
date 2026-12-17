@@ -11,16 +11,21 @@ def sdlJava = "${mlbRoot}/third_party/SDL/android-project/app/src/main/java"
 def sdlRes  = "${mlbRoot}/third_party/SDL/android-project/app/src/main/res"
 
 // The release key: KEY=VALUE lines storeFile, storePassword and keyAlias in
-// tw2005-signing.properties in the user's home folder (or -Ptw05Signing=...),
-// never in the repository. Read as plain text: a backslash is a backslash.
+// tw2005-signing.properties, in "android key/" (gitignored) or the user's home
+// folder, or -Ptw05Signing=... Never commit it or the key. Read as plain text:
+// a backslash is a backslash. A key that was moved is looked for beside it.
 // Without a password there, the release is signed with the SDK's debug key.
 def signing = [:]
-def signingFile = file(project.findProperty('tw05Signing') ?: "${System.getProperty('user.home')}/tw2005-signing.properties")
+def signingName = 'tw2005-signing.properties'
+def signingFile = file(project.findProperty('tw05Signing') ?: "${rootDir}/../android key/${signingName}")
+if (!signingFile.exists() && !project.hasProperty('tw05Signing')) signingFile = file("${System.getProperty('user.home')}/${signingName}")
 if (signingFile.exists()) {
     signingFile.eachLine('UTF-8') { line ->
         def at = line.indexOf('=')
         if (at > 0 && !line.startsWith('#')) signing[line.substring(0, at).trim()] = line.substring(at + 1).trim()
     }
+    if (signing.storeFile && !file(signing.storeFile).exists())
+        signing.storeFile = new File(signingFile.parentFile, new File(signing.storeFile).name).path
 }
 
 android {
