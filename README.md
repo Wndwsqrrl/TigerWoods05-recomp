@@ -61,6 +61,10 @@ Open **Options & Extras > PC SETTINGS** in the game. **PRESET** sets the three r
 | BALANCED (default) | 1080p | 16x | 4x |
 | HIGH END PC | 1440p | 16x | 4x |
 
+**XBOX / PS2** plays the game as the consoles did: 480p, 4:3, 60 FPS, no filter, upscaler or mods.
+Your own settings are kept and come back when you pick another preset. RecompLauncher has it as
+**Original Xbox / PS2 mode**.
+
 Everything is saved in `tw2005.env` next to the program, a text file you can also edit. **F11**
 switches between a window and borderless fullscreen.
 

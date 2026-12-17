@@ -74,7 +74,7 @@ void apply_frame() {
 // 67 fps on two hardware threads, with dips to 33; BALANCED, the default, 73
 // on the integrated GPU; 1440p 70 there. 4K is not in a preset: 54 there, 63
 // on an RTX 4050 with dips to 36.
-enum { kCustom, kLow, kBalanced, kHigh, kDefaults };
+enum { kCustom, kLow, kBalanced, kHigh, kDefaults, kXboxPs2 };
 struct Graphics { int res, af, upscale; };
 constexpr Graphics kGraphics[] = {{}, {0, 1, 1}, {2, 4, 0}, {3, 4, 0}};
 constexpr int kKeep = -1;
@@ -82,7 +82,34 @@ constexpr int kDefault[kRows] = {kKeep, 2, kTwWindowed, 0, 0, 4, 0, 0, 0, kKeep,
 
 int initial_preset();
 void spin_default();
+
+// XBOX / PS2: the game as the consoles ran it. Only TW05_ORIGINAL=1 is kept
+// for it: the player's own choices stay in tw2005.env and come back with any
+// other preset. The window and the controls are theirs either way.
+constexpr int kOriginal[kRows] = {kKeep, 0, kKeep, 1, 0, 0, 1, 0, kKeep, kKeep, kKeep, 1, 0, 0};   // in row order
+bool g_original = false, g_original_changed = false;
+std::array<int, kRows> g_own{};   // the rows kOriginal covers, as they were
+
+void set_original(bool on) {
+    g_original = on;
+    g_original_changed = true;
+}
+
 void apply_preset(int o) {
+    if (o == kXboxPs2) {
+        for (int i = 0; i < kRows; ++i)
+            if (kOriginal[i] != kKeep) {
+                g_own[static_cast<size_t>(i)] = tw_settings_get(i);
+                tw_settings_set(i, kOriginal[i]);
+            }
+        set_original(true);
+        return;
+    }
+    if (g_original) {
+        set_original(false);
+        for (int i = 0; i < kRows; ++i)
+            if (kOriginal[i] != kKeep) tw_settings_set(i, g_own[static_cast<size_t>(i)]);
+    }
     if (o == kDefaults) {
         for (int i = 0; i < kRows; ++i)
             if (kDefault[i] != kKeep) tw_settings_set(i, kDefault[i]);
@@ -97,7 +124,7 @@ void apply_preset(int o) {
 const std::vector<Row> &rows() {
     static const std::vector<Row> r = {
         {"PRESET",
-         {{"CUSTOM", {}}, {"LOW END PC", {}}, {"BALANCED", {}}, {"HIGH END PC", {}}, {"DEFAULTS", {}}},
+         {{"CUSTOM", {}}, {"LOW END PC", {}}, {"BALANCED", {}}, {"HIGH END PC", {}}, {"DEFAULTS", {}}, {"XBOX / PS2", {}}},
          initial_preset, apply_preset},
         {"RESOLUTION",
          {{"NATIVE (480P)", {{"RECOMP_RES_SCALE", "native"}}},
@@ -192,6 +219,7 @@ const std::vector<Row> &rows() {
 }
 
 int initial_preset() {
+    if (g_original) return kXboxPs2;
     for (int o = kLow; o <= kHigh; ++o)
         if (rows()[kRes].initial() == kGraphics[o].res && rows()[kAf].initial() == kGraphics[o].af &&
             rows()[kUpscale].initial() == kGraphics[o].upscale) return o;
@@ -214,6 +242,14 @@ Values &values() {
 void spin_default() {
     tw_input_set_spin(-1);
     values().changed[kSpin] = values().spin_auto = true;
+}
+
+void put_env(const char *k, const char *v) {
+#if defined(_WIN32)
+    _putenv_s(k, v);
+#else
+    setenv(k, v, 1);
+#endif
 }
 
 bool valid(int row) { return row >= 0 && row < kRows; }
@@ -240,13 +276,21 @@ void tw_settings_load_env(bool override_process) {
         if (key.empty()) continue;
         if (!override_process && std::getenv(key.c_str())) continue;
         const std::string value = trimmed(line.substr(line.find('=') + 1));
-#if defined(_WIN32)
-        _putenv_s(key.c_str(), value.c_str());
-#else
-        setenv(key.c_str(), value.c_str(), 1);
-#endif
+        put_env(key.c_str(), value.c_str());
         std::printf("[BOOT] env %s\n", line.c_str());
     }
+}
+
+void tw_settings_start_original() {
+    if (!env_on("TW05_ORIGINAL", false)) return;
+    for (int i = 0; i < kRows; ++i) {
+        if (kOriginal[i] == kKeep) continue;
+        const Row &r = rows()[static_cast<size_t>(i)];
+        g_own[static_cast<size_t>(i)] = r.initial();
+        for (const auto &[k, val] : r.options[static_cast<size_t>(kOriginal[i])].env) put_env(k, val);
+    }
+    g_original = true;
+    std::printf("[BOOT] XBOX / PS2 preset: the original picture, no extras\n");
 }
 
 int tw_settings_count() { return kRows; }
@@ -274,6 +318,16 @@ void tw_settings_set(int row, int option) {
     v.changed[static_cast<size_t>(row)] = true;
     if (row == kSpin) v.spin_auto = false;
     rows()[static_cast<size_t>(row)].apply(option);
+    if (g_original && row != kPreset) {
+        if (kOriginal[row] == kKeep) {   // not part of it
+            std::fprintf(stderr, "[SETTINGS] %s: %s\n", tw_settings_label(row), tw_settings_option(row, option));
+            return;
+        }
+        // The rest stays as it is on screen, so all of it is written.
+        set_original(false);
+        for (int i = 0; i < kRows; ++i)
+            if (kOriginal[i] != kKeep) v.changed[static_cast<size_t>(i)] = true;
+    }
     // Any other row makes it a custom set; a preset's own changes do not.
     v.at[kPreset] = row == kPreset ? option : static_cast<int>(kCustom);
     std::fprintf(stderr, "[SETTINGS] %s: %s\n", tw_settings_label(row), tw_settings_option(row, option));
@@ -285,11 +339,12 @@ void tw_settings_save() {
     Values &v = values();
     std::map<std::string, std::string> put;
     for (int i = 0; i < kRows; ++i) {
-        if (!v.changed[static_cast<size_t>(i)]) continue;
+        if (!v.changed[static_cast<size_t>(i)] || (g_original && kOriginal[i] != kKeep)) continue;
         for (const auto &[k, val] : rows()[static_cast<size_t>(i)].options[static_cast<size_t>(tw_settings_get(i))].env)
             put[k] = val;
     }
     if (v.changed[kSpin] && v.spin_auto) put["TW05_SPIN_LAYOUT"] = "auto";
+    if (g_original_changed) put["TW05_ORIGINAL"] = g_original ? "1" : "0";
     if (put.empty()) return;
     std::vector<std::string> lines;
     {
@@ -322,5 +377,6 @@ void tw_settings_save() {
         return;
     }
     v.changed.fill(false);
+    g_original_changed = false;
     std::fprintf(stderr, "[SETTINGS] saved to %s\n", env_file());
 }

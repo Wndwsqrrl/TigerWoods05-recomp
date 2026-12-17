@@ -89,7 +89,11 @@ void init() {
 
 // Decodes a PNG to RGBA bytes; nullptr if it does not load.
 std::unique_ptr<TexReplacement> load_png(const fs::path &file, bool mod) {
-    SDL_Surface *s = SDL_LoadPNG(file.string().c_str());
+    // Absolute: on Android SDL looks a relative path up in the APK, not in the
+    // working directory.
+    std::error_code ec;
+    const fs::path full = fs::absolute(file, ec);
+    SDL_Surface *s = SDL_LoadPNG((ec ? file : full).string().c_str());
     if (!s) {
         std::fprintf(stderr, "[TEX] %s: %s\n", file.string().c_str(), SDL_GetError());
         return nullptr;

@@ -639,6 +639,20 @@ struct State {
     // world behind its 2D (ws_scale_cpu: without one, a menu or loading
     // screen, the 2D is kept whole and centred rather than pinned apart).
     uint32_t ws_3d = 0;
+    bool ws_backdrop = false;   // a menu's backdrop was drawn before any 3D
+    // GameFace's pages (ws_scale_cpu): the title's letter widths, and the box
+    // around the panels that start at the left edge, this frame and last.
+    struct WsBox {
+        float x1 = 0.0f, y0 = 1e30f, y1 = 0.0f;
+        bool holds(float bx0, float by0, float by1) const {
+            // Beside them, or over them and taller (the store's wheel).
+            return (bx0 < x1 + 60.0f && by0 >= y0 - 30.0f && by1 <= y1 + 6.0f) ||
+                   (bx0 < x1 && by0 < y1 && by1 > y0);
+        }
+    };
+    std::vector<float> ws_title;
+    bool ws_tabs = false, ws_tabs_prev = false;   // a tab strip drawn over a course
+    WsBox ws_side, ws_side_prev;
     bool ws_world = false;
     bool ws_ui_seen = false;   // this frame drew a menu piece (past the backdrop)
     bool bind_2d = false;      // the draw binding textures is screen-space 2D (not a movie)
@@ -2423,12 +2437,24 @@ float ws_scale_for(const Nv2aSurface *surf) {
 // of the centre band stays centred).
 // What stays wide is what should fill the 16:9 frame: backdrops (a quad a
 // third of the clip or more each way: the menu's 224x224 background tiles
-// and swirls) and composites of a render target (the menu golfer's pass,
-// already narrowed when it was drawn). A movie (the EA player's Y/Cb/Cr
-// planes on stages 0-2) is narrowed about the centre whatever its size: 4:3
-// between pillars rather than stretched.
-// ponytail: a large HUD panel reads as a backdrop and stays 4/3 wide.
+// and swirls; over a course, only one that reaches an edge, since the Money
+// Breakdown's panel is as large) and composites of a render target (the menu
+// golfer's pass, already narrowed when it was drawn). A movie (the EA player's
+// Y/Cb/Cr planes on stages 0-2) is narrowed about the centre whatever its
+// size: 4:3 between pillars rather than stretched.
 struct WsXform { float a = 1.0f, b = 0.0f; };
+
+// The EA player's frame: its two chroma planes on stages 0 and 1 (320x224) and
+// the luma plane on stage 2 (640x448), all linear and of one format. Textures
+// merely left on stages 1 and 2 do not make a movie: the sun's glare drawn
+// with such leftovers had its box cleared to black as a movie's pillars are.
+bool movie_planes(const Nv2aBatch *b) {
+    const Nv2aTexture *c0 = b->texture, *c1 = b->stage_tex[1], *y = b->stage_tex[2];
+    return c0 && c1 && y && c0->pitch && c1->pitch && y->pitch && c0->color == c1->color && c0->color == y->color &&
+           c0->width == c1->width && c0->height == c1->height && c0->offset != c1->offset &&
+           y->width > c0->width && y->height >= c0->height;
+}
+
 WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sampled, float tw) {
     const float k = ws_scale_for(surf);
     const int open = s.ws_open;
@@ -2450,11 +2476,45 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     const float er = s.ws_r > s.ws_l ? s.ws_r : tw;
     const float cx = (el + er) * 0.5f;
     const WsXform centre{k, cx * (1.0f - k)};
-    if (b->stage_tex[1] && b->stage_tex[2]) return centre;   // a movie
+    if (movie_planes(b)) return centre;   // a movie
     if (rt_sampled) return {};
     const float cw = static_cast<float>(surf->width - surf->clip_x);
     const float ch = static_cast<float>(surf->height - surf->clip_y);
     const bool big = x1 - x0 >= cw / 3.0f && y1 - y0 >= ch / 3.0f;
+    if (big && b->texture && !s.ws_3d) s.ws_backdrop = true;
+    const float top = static_cast<float>(surf->clip_y), sh = ch;
+    // The tab rows under the title (GameFace's pages have two, to 16.4%): a
+    // row's dark bar and highlight rules come in halves, from a safe edge (or
+    // past it) to the centre. On the Xbox they cover the whole visible strip,
+    // so each half's outer end goes to the window's edge and its inner end
+    // stays with the centred tabs; centred whole, they stopped at the 4:3
+    // edges and the outer tabs sat on the lighter stripe.
+    auto tab_row = [&]() -> WsXform {
+        const float c0 = centre.a * x0 + centre.b, c1 = centre.a * x1 + centre.b;
+        if (x1 > x0 + 1.0f && x0 <= el + 12.0f && x1 >= cx - 40.0f && x1 <= cx + 12.0f) {
+            const float a = (c1 - el) / (x1 - x0);
+            return {a, el - a * x0};
+        }
+        if (x1 > x0 + 1.0f && x1 >= er - 12.0f && x0 >= cx - 12.0f && x0 <= cx + 40.0f) {
+            const float a = (er - c0) / (x1 - x0);
+            return {a, c0 - a * x0};
+        }
+        return centre;
+    };
+    const bool in_tab_row = y0 >= top + 0.06f * sh && y1 <= top + 0.17f * sh;
+    // Over a course too (the Tiger Proofing editor): its strip reaches well
+    // past both edges, as nothing of the HUD does.
+    if (s.ws_world && in_tab_row) {
+        if (x0 < el - 100.0f && x1 > er + 100.0f) {
+            s.ws_tabs = true;
+            return {};
+        }
+        if (s.ws_tabs || s.ws_tabs_prev) return tab_row();
+    }
+    // Parked past the screen's edge (the HUD's panels before they slide in,
+    // the Hall of Legends' "CENTER TEXT" placeholders): it stays out there.
+    // Pinned to the edge, 4:3 wide, its end came into view.
+    if (s.ws_world && (x1 <= el || x0 >= er)) return {};
     bool menu_side = false;   // a one-sided menu's middle: nothing stays centred
     // A menu's footer: its prompts are a row from the right, so anything not
     // by the left edge (the EA logo's corner) goes right with them -- decided
@@ -2485,25 +2545,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         }
         if ((x0 <= el + 8.0f && x1 >= er - 8.0f) || ((big || known) && !s.ws_ui_seen)) return {};
         s.ws_ui_seen = true;
-        const float top = static_cast<float>(surf->clip_y), sh = ch;
-        // The tab row under the title: its dark bar and highlight rules come
-        // in halves, from a safe edge (or past it) to the centre. On the
-        // Xbox they cover the whole visible strip, so each half's outer end
-        // goes to the window's edge and its inner end stays with the
-        // centred tabs; centred whole, they stopped at the 4:3 edges and
-        // the outer tabs sat on the lighter stripe.
-        if (y0 >= top + 0.06f * sh && y1 <= top + 0.16f * sh) {
-            const float c0 = centre.a * x0 + centre.b, c1 = centre.a * x1 + centre.b;
-            if (x1 > x0 + 1.0f && x0 <= el + 12.0f && x1 >= cx - 40.0f && x1 <= cx + 12.0f) {
-                const float a = (c1 - el) / (x1 - x0);
-                return {a, el - a * x0};
-            }
-            if (x1 > x0 + 1.0f && x1 >= er - 12.0f && x0 >= cx - 12.0f && x0 <= cx + 40.0f) {
-                const float a = (er - c0) / (x1 - x0);
-                return {a, c0 - a * x0};
-            }
-            return centre;
-        }
+        if (in_tab_row) return tab_row();
         // Not the tab row under the title (y 8-12%): its tabs and their
         // highlights pinned one by one came apart. Not a panel's lower
         // corner or rows either (they reach below 70%): only what starts
@@ -2513,7 +2555,37 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         const bool footer = y0 >= top + 0.80f * sh ||
                             (y0 >= top + 0.70f * sh && y1 >= top + sh - 4.0f &&
                              (x0 <= el + 8.0f || x1 >= er - 8.0f));
-        if (!header && !footer) {
+        // Above the footer's bar (94%) and prompts (91.5%): a panel's last rows
+        // (the calendar's "Selected Day", "7 of 7 Completed", the store's
+        // PURCHASE) or a bar of its own (the storage location). Taken for
+        // prompts, their text went to the right without them.
+        const bool low = y0 >= top + 0.80f * sh && y1 <= top + 0.90f * sh;
+        // GameFace (its title is the only one ending in "II"): the options
+        // and the store go to the left edge, away from the golfer, like the
+        // main menu's list. Its pop-ups and summaries, which start further
+        // in, stay centred.
+        if (header && y0 >= top + 0.03f * sh && x0 > cx && s.ws_title.size() < 64) s.ws_title.push_back(x1 - x0);
+        if (const size_t n = s.ws_title.size();
+            !header && n >= 10 && s.ws_title[n - 1] < 6.5f && s.ws_title[n - 2] < 6.5f && s.ws_title[n - 3] > 10.0f) {
+            if (x0 <= el + 85.0f && x1 - x0 >= 60.0f && y1 - y0 >= 30.0f && y1 <= top + 0.90f * sh) {
+                s.ws_side.x1 = std::max(s.ws_side.x1, x1);
+                s.ws_side.y0 = std::min(s.ws_side.y0, y0);
+                s.ws_side.y1 = std::max(s.ws_side.y1, y1);
+            }
+            if (s.ws_side.holds(x0, y0, y1) || s.ws_side_prev.holds(x0, y0, y1)) return {k, el * (1.0f - k)};
+        }
+        auto over = [&](const std::vector<std::array<float, 4>> &v) {
+            // With a margin: a panel's rounded lower corner is its own quad,
+            // under the panel's body and only touching it (it was pulled to
+            // the left edge, splitting Game Modes' and Xbox Live's panels).
+            constexpr float m = 8.0f;
+            for (const auto &r : v)
+                if (x0 < r[1] + m && x1 > r[0] - m && y0 < r[3] + m && y1 > r[2] - m) return true;
+            return false;
+        };
+        const bool low_bar = low && x0 < cx - 8.0f && x1 > cx + 8.0f && x1 - x0 >= 100.0f &&
+                             std::fabs((x0 + x1) * 0.5f - cx) < 0.12f * (er - el);
+        if ((!header && !footer) || low_bar || (low && (over(s.ws_cross) || over(s.ws_cross_prev)))) {
             // The middle: what crosses the centre is a panel and stays
             // centred, and so does anything over one (its rows, the Legend
             // Pursuit portraits on their ring). What stands free to one
@@ -2529,17 +2601,12 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
                 if (s.ws_cross.size() < 256) s.ws_cross.push_back({x0, x1, y0, y1});
                 return centre;
             }
-            if (!s.ws_cross.empty() || !s.ws_cross_prev.empty()) return centre;
-            // With a margin: a panel's rounded lower corner is its own quad,
-            // under the panel's body and only touching it (it was pulled to
-            // the left edge, splitting Game Modes' and Xbox Live's panels).
-            auto over = [&](const std::vector<std::array<float, 4>> &v) {
-                constexpr float m = 8.0f;
-                for (const auto &r : v)
-                    if (x0 < r[1] + m && x1 > r[0] - m && y0 < r[3] + m && y1 > r[2] - m) return true;
-                return false;
-            };
-            if (over(s.ws_cross) || over(s.ws_cross_prev)) return centre;
+            if (!s.ws_cross.empty() || !s.ws_cross_prev.empty()) {
+                // Its corner, a quad of its own, holds its rows' first letters.
+                if (x1 - x0 >= 60.0f && y1 - y0 >= 30.0f && s.ws_cross.size() < 256 && over(s.ws_cross))
+                    s.ws_cross.push_back({x0, x1, y0, y1});
+                return centre;
+            }
             // Only a one-sided layout is pinned: with free pieces on both
             // sides last frame (GameFace's logo rows, the online menu beside
             // the Messenger panel) the middle stays one centred block.
@@ -2553,8 +2620,12 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         // left edge (the EA logo's corner) goes with them. BACK sat in the
         // centre band and stayed centred, apart from the rest.
         footer_row = footer;
-    } else if (big) {
-        return {};   // a backdrop
+    } else if (big && (b->state->blend_dst == 1 || x0 <= el + 8.0f || x1 >= er - 8.0f || y0 < top || y1 > top + sh)) {
+        return {};   // a backdrop, or the sun's glare (additive)
+    } else {
+        // The prompts along the bottom, as a menu's: the editor's second row
+        // stayed in the centre under a first one at the right.
+        footer_row = y0 >= top + 0.90f * sh;
     }
     const WsXform left{k, el * (1.0f - k)}, right{k, er * (1.0f - k)};
     const float band = 44.0f * (er - el) / 576.0f;   // the centre band's half width
@@ -2582,6 +2653,10 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         // most, about twice the letters): the elevation bubble passing the
         // HUD's top row went left with it, away from its own text.
         if (tex != r.tex && (rh > 28.0f || h > 2.2f * rh)) return false;
+        // Of one texture too: Skillzone's panel (111 px) continued the bubble's
+        // arrow (16 px) whenever the aim brought that level with it, and
+        // popped in from the right edge.
+        if (h > 28.0f && h > 2.2f * rh) return false;
         // Nor does what lies in a panel drawn since belong to the line.
         for (size_t j = static_cast<size_t>(i) + 1; j < s.ws_cur.size(); ++j) {
             const State::WsElem &q = s.ws_cur[j];
@@ -2670,7 +2745,9 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
                    (fx0 < cx - 8.0f && fx1 > cx + 8.0f && (fx0 <= el + 8.0f || fx1 >= er - 8.0f) &&
                     fx1 - fx0 >= 4.0f * h)) {
             mode = 3;
-        } else if (fx0 < cx - 8.0f && fx1 > cx + 8.0f && !menu_side) {
+        } else if (fx0 < cx - 8.0f && fx1 > cx + 8.0f &&
+                   (!menu_side || std::fabs((fx0 + fx1) * 0.5f - cx) < 0.03f * (er - el))) {
+            // A menu's lone line about the centre too (Skillzone Select's LOCKED).
             mode = 1;
         } else {
             const float fm = (fx0 + fx1) * 0.5f;
@@ -2679,7 +2756,14 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         if (mode == 3) {
             // Between the edges over the whole run (last frame's extent), so
             // a string's first glyph is not stretched to the string's width.
-            const float l = left.a * fx0 + left.b, rr = right.a * fx1 + right.b;
+            float l = left.a * fx0 + left.b, rr = right.a * fx1 + right.b;
+            // From the very edge of the piece it carries on from (the EA
+            // logo's corner): they overlap by a tenth of a pixel, and both
+            // being translucent, a notch showed where one column got both.
+            for (const auto *v : {&s.ws_cur, &s.ws_prev})
+                for (const auto &q : *v)
+                    if (q.mode == 0 && !same(q) && std::fabs(q.x1 - fx0) < 0.75f && y0 < q.y1 && y1 > q.y0)
+                        l = left.a * q.x1 + left.b;
             stretch.a = fx1 > fx0 ? (rr - l) / (fx1 - fx0) : k;
             stretch.b = l - stretch.a * fx0;
         }
@@ -2722,7 +2806,7 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     // the scale is 1 / texture size. As in be_draw_program, each is bound on
     // unit 0 (bind_texture sets the texture size), moved to its own unit,
     // and stage 0 bound last.
-    s.bind_2d = b->count && b->vertices[0].rhw == 1.0f && !(b->stage_tex[1] && b->stage_tex[2]);
+    s.bind_2d = b->count && b->vertices[0].rhw == 1.0f;
     // The EA player draws its frame as one 2D quad over the whole safe
     // area from a linear texture, or as three planes.
     s.bind_movie = false;
@@ -2732,7 +2816,7 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
             mx0 = std::min(mx0, b->vertices[i].x); mx1 = std::max(mx1, b->vertices[i].x);
             my0 = std::min(my0, b->vertices[i].y); my1 = std::max(my1, b->vertices[i].y);
         }
-        s.bind_movie = (b->stage_tex[1] && b->stage_tex[2]) ||
+        s.bind_movie = movie_planes(b) ||
                        (b->texture->pitch && mx1 - mx0 >= 0.85f * (surf->width - 2 * surf->clip_x) &&
                         my1 - my0 >= 0.85f * (surf->height - 2 * surf->clip_y));
     }
@@ -2856,7 +2940,30 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
         gl.glUseProgram(prog ? prog : s.program);
     }
     flush_state();
-    const size_t voff = ring_put(s.vring, b->vertices, b->count * sizeof(Nv2aVertex), sizeof(Nv2aVertex));
+    // A 2D quad from the clip's corner starts 0.53125 guest pixels inside it
+    // (D3D8's offset, 0.5 in the console's 1/16 steps). The console fills a
+    // pixel whose centre is on a top or left edge; GL, its rows running the
+    // other way, drops the top row, and above
+    // 480p both leave a sliver: the scene showed over the letterbox bar and
+    // beside the full-screen tints. Such an edge moves onto the clip's.
+    const Nv2aVertex *verts = b->vertices;
+    if (b->vertices[0].rhw == 1.0f && s.ubo.ff[3] > 0.0f && std::strcmp(s.last_bind, "rendertarget") != 0 &&
+        std::strcmp(s.last_bind, "feedback") != 0) {
+        const float ex = static_cast<float>(surf->clip_x), ey = static_cast<float>(surf->clip_y);
+        auto on_edge = [](float v, float e) { return v > e && v < e + 0.5625f; };
+        static std::vector<Nv2aVertex> snapped;
+        for (uint32_t i = 0; i < b->count; ++i) {
+            const Nv2aVertex &v = b->vertices[i];
+            if (!on_edge(v.x, ex) && !on_edge(v.y, ey)) continue;
+            if (verts == b->vertices) {
+                snapped.assign(b->vertices, b->vertices + b->count);
+                verts = snapped.data();
+            }
+            if (on_edge(v.x, ex)) snapped[i].x = ex;
+            if (on_edge(v.y, ey)) snapped[i].y = ey;
+        }
+    }
+    const size_t voff = ring_put(s.vring, verts, b->count * sizeof(Nv2aVertex), sizeof(Nv2aVertex));
     const uint32_t vfirst = static_cast<uint32_t>(voff / sizeof(Nv2aVertex));
     if (b->indices) {
         // Rebased here: glDrawElementsBaseVertex is not in GLES 3.0.
@@ -3696,14 +3803,24 @@ Crop present_crop(Target &t) {
     {   // A course frame has hundreds of 3D draws; a menu's golfer or
         // spinning ball a few dozen.
         static uint64_t world_flip = 0;
-        s.ws_world = s.ws_3d >= 150;
+        const bool course = s.ws_3d >= 150;
+        // Fewer in a close-up (a Skillzone flag) or indoors (the Hall of
+        // Legends: 27), where the HUD took menu rules and its money panel
+        // jumped inwards. What tells them from a menu is the menu's backdrop.
+        s.ws_world = course || (s.ws_3d >= 5 && !s.ws_backdrop);
         s.ws_3d = 0;
+        s.ws_backdrop = false;
+        s.ws_title.clear();
+        s.ws_tabs_prev = s.ws_tabs;
+        s.ws_tabs = false;
+        s.ws_side_prev = s.ws_side;
+        s.ws_side = State::WsBox{};
         s.ws_ui_seen = false;
         s.ws_cross_prev.swap(s.ws_cross);
         s.ws_cross.clear();
         s.ws_sides_prev = s.ws_sides;
         s.ws_sides = 0;
-        if (s.ws_world) world_flip = s.flip_no + 1;
+        if (course) world_flip = s.flip_no + 1;
         g_in_world.store(world_flip && s.flip_no + 1 - world_flip < 30, std::memory_order_relaxed);
     }
     shown = c;

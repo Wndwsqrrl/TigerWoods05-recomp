@@ -44,6 +44,7 @@
       "format": "ini",
       "file": [{ "path": "{data}/tw2005.env" }],
       "new": {
+        "TW05_ORIGINAL": "0",
         "RECOMP_RES_SCALE": "1080p",
         "RECOMP_FULLSCREEN": "0",
         "RECOMP_WIDESCREEN": "1",
@@ -62,6 +63,15 @@
     }
   ],
   "settings": [
+    {
+      "id": "original", "label": "Original Xbox / PS2 mode", "group": "Game",
+      "help": "Plays like the console: 480p, 4:3, 60 FPS, no filters, upscaling or mods. While it is on, your Picture, intro and mod settings are ignored; they come back when you turn it off. Window and controls stay as you set them.",
+      "defaults": { "TW05_ORIGINAL": "0" },
+      "choices": [
+        { "label": "Off", "set": { "TW05_ORIGINAL": "0" } },
+        { "label": "On", "set": { "TW05_ORIGINAL": "1" } }
+      ]
+    },
     {
       "id": "resolution", "label": "Resolution", "group": "Picture",
       "help": "The size the game is drawn at. Low-end PC: 480p. High-end PC: 1440p.",

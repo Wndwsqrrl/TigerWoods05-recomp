@@ -298,6 +298,7 @@ int main(int argc, char **argv) {
 #endif
     tw_async_log_start();   // TW05_SYNC_LOG=1: write directly
     apply_title_defaults();
+    tw_settings_start_original();
 
     const fs::path game_dir = fs::absolute(argc > 1 ? argv[1] : "game_data");
     const fs::path save_dir = fs::absolute(argc > 2 ? argv[2] : "saves");

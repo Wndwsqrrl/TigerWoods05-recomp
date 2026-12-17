@@ -9,6 +9,10 @@
 // wins unless override is set (Android, which has no shell to set one).
 void tw_settings_load_env(bool override_process);
 
+// TW05_ORIGINAL=1, the XBOX / PS2 preset: its rows' variables replace the ones
+// loaded. After the title defaults, before anything reads them.
+void tw_settings_start_original();
+
 int tw_settings_count();
 const char *tw_settings_label(int row);
 int tw_settings_options(int row);
