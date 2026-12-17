@@ -28,8 +28,9 @@ will be provided: you supply the files from your own Original Xbox disc.
 ## Setup
 
 1. Download the release for your system and unpack it into a folder of its own.
-2. Dump your disc to an `.iso`, and unpack the image with an Xbox ISO tool such as
-   [extract-xiso](https://github.com/XboxDev/extract-xiso).
+2. Dump your Original Xbox disc to an `.iso`, and unpack the image with an Xbox ISO tool such as
+   [extract-xiso](https://github.com/XboxDev/extract-xiso). Full disc images and trimmed ones
+   (`.xiso`, `.xiso.iso`) both work; the PS2 disc does not.
 3. Put the disc's files in a folder named `game_data` next to the program, so that `default.xbe` is
    directly inside it:
 
@@ -44,8 +45,9 @@ will be provided: you supply the files from your own Original Xbox disc.
 
 4. Run `tw2005.exe` (on Linux, `./tw2005`).
 
-With [RecompLauncher](https://recomplauncher.com), add the folder and pick your `.iso` or extracted
-folder when it asks; `recomplauncher.json` tells it the rest.
+With [RecompLauncher](https://recomplauncher.com), add the folder and pick your `.iso`, `.xiso`
+or extracted folder when it asks. It unpacks the image for you; `recomplauncher.json` tells it the
+rest.
 
 Saves are kept in `saves/`. SDL3 is built into the program, so there is nothing else to install.
 

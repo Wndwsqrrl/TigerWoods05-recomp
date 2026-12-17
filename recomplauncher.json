@@ -6,8 +6,8 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your Original Xbox disc of Tiger Woods PGA TOUR 2005 (USA): an .iso, or its extracted folder with default.xbe.",
-      "formats": [{ "type": "file", "extensions": ["iso"] }, { "type": "folder" }],
+      "label": "Your Original Xbox disc of Tiger Woods PGA TOUR 2005 (USA): an .iso or .xiso, or its extracted folder with default.xbe. Not the PS2 disc.",
+      "formats": [{ "type": "file", "extensions": ["iso", "xiso"] }, { "type": "folder" }],
       "check": { "file": "default.xbe", "xdvdfs": "default.xbe" },
       "extract": "xdvdfs",
       "into": "game_data",
@@ -42,7 +42,23 @@
     {
       "id": "main",
       "format": "ini",
-      "file": [{ "path": "{data}/tw2005.env" }]
+      "file": [{ "path": "{data}/tw2005.env" }],
+      "new": {
+        "RECOMP_RES_SCALE": "1080p",
+        "RECOMP_FULLSCREEN": "0",
+        "RECOMP_WIDESCREEN": "1",
+        "RECOMP_FULL_FRAME": "1",
+        "RECOMP_AF": "16",
+        "RECOMP_UI_UPSCALE": "4",
+        "RECOMP_FLIP_PACING": "1",
+        "RECOMP_VSYNC": "0",
+        "RECOMP_BUTTON_PROMPTS": "auto",
+        "TW05_SPIN_LAYOUT": "auto",
+        "TW05_STICK_DEADZONE": "0.08",
+        "TW05_MODS": "1",
+        "TW05_SKIP_INTRO": "0",
+        "TW05_FPS": "1"
+      }
     }
   ],
   "settings": [
