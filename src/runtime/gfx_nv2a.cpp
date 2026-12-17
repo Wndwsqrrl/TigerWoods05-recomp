@@ -2448,9 +2448,15 @@ struct WsXform { float a = 1.0f, b = 0.0f; };
 // the luma plane on stage 2 (640x448), all linear and of one format. Textures
 // merely left on stages 1 and 2 do not make a movie: the sun's glare drawn
 // with such leftovers had its box cleared to black as a movie's pillars are.
+// The format says linear, not the pitch: compressed textures carry one too
+// (the glare is a 32x32 DXT with pitch 2560), and leftovers of its own format
+// and size passed for planes.
+bool video_tex(const Nv2aTexture *x) {
+    return x && x->pitch && x->color >= 0x10 && x->color != 0x19 && x->color != 0x1A && x->width >= 128;
+}
 bool movie_planes(const Nv2aBatch *b) {
     const Nv2aTexture *c0 = b->texture, *c1 = b->stage_tex[1], *y = b->stage_tex[2];
-    return c0 && c1 && y && c0->pitch && c1->pitch && y->pitch && c0->color == c1->color && c0->color == y->color &&
+    return video_tex(c0) && video_tex(c1) && video_tex(y) && c0->color == c1->color && c0->color == y->color &&
            c0->width == c1->width && c0->height == c1->height && c0->offset != c1->offset &&
            y->width > c0->width && y->height >= c0->height;
 }
@@ -2817,7 +2823,7 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
             my0 = std::min(my0, b->vertices[i].y); my1 = std::max(my1, b->vertices[i].y);
         }
         s.bind_movie = movie_planes(b) ||
-                       (b->texture->pitch && mx1 - mx0 >= 0.85f * (surf->width - 2 * surf->clip_x) &&
+                       (video_tex(b->texture) && mx1 - mx0 >= 0.85f * (surf->width - 2 * surf->clip_x) &&
                         my1 - my0 >= 0.85f * (surf->height - 2 * surf->clip_y));
     }
     s.bind_2d = s.bind_2d && !s.bind_movie;
