@@ -213,7 +213,13 @@ def package_apk(out_dir, compile_first):
     if bad:
         fail(f'game files must never be packaged: {", ".join(bad)}')
     os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, 'TigerWoods05-Android-arm64.apk')
+    # An app signed with another key cannot update this one, so a test-signed
+    # APK never gets the release's name.
+    name = 'TigerWoods05-Android-arm64.apk'
+    if b'Android Debug' in data:
+        print('warning: signed with the debug key, not for release (android/app/build.gradle)')
+        name = name.replace('.apk', '-testkey.apk')
+    path = os.path.join(out_dir, name)
     with open(path, 'wb') as f:
         f.write(data)
     print(f'{path}: {len(data) / 1e6:.1f} MB, {len(names)} files')

@@ -70,3 +70,8 @@ assets/prompts_*/
 
 # Written by scripts/import_save (where a launcher keeps the saves)
 scripts/saves_dir.txt
+
+# Signing keys
+*.jks
+*.keystore
+tw2005-signing.properties
