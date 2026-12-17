@@ -121,6 +121,7 @@ add_library(tw05_runtime OBJECT
     src/runtime/input_sdl.cpp
     src/runtime/touch_pad.cpp
     src/runtime/vfs_io.cpp
+    src/runtime/prompt_icons.cpp
     src/runtime/tex_replace.cpp
     src/runtime/ui_upscale.cpp
     src/runtime/settings.cpp

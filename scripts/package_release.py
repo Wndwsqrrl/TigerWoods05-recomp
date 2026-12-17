@@ -82,6 +82,8 @@ RECOMP_BUTTON_PROMPTS=auto
 TW05_SPIN_LAYOUT=auto
 # Stick deadzone, 0 to 0.5
 TW05_STICK_DEADZONE=0.08
+# The button that does another's job, of A B X Y LB RB LT RT BACK START LS RS:
+# TW05_PAD_A=X. Keys, up to four: RECOMP_KEY_A=Space,Mouse1 (README.md)
 # Files in mods/
 TW05_MODS=1
 TW05_SKIP_INTRO=0

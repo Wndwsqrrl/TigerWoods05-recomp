@@ -153,6 +153,8 @@ const TexReplacement *tw_tex_replacement(uint64_t hash, int style, uint32_t w, u
     if (auto it = g_mods.files.find(hash); it != g_mods.files.end() && tw_mods_on()) {
         file = &it->second;
         mod = true;
+    } else if (const TexReplacement *icon = tw_prompt_icon(hash, style)) {
+        return icon;
     } else if (auto jt = g_prompts[style].files.find(hash); jt != g_prompts[style].files.end()) {
         file = &jt->second;
     } else if (!g_load_pending.empty() && w == 512 && (h == 448 || h == 512)) {

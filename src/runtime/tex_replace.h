@@ -17,6 +17,7 @@ struct TexReplacement {
     std::vector<uint8_t> rgba;   // R, G, B, A bytes, rows top to bottom
     bool overlay = false;        // drawn over the original
     bool mod = false;            // from <mods>/textures
+    uint64_t upscale_key = 0;    // the title's own pixels: upscale like them, under this hash
 };
 
 // Active prompt style, RECOMP_BUTTON_PROMPTS=auto|xbox|ps: 0 Xbox (the
@@ -36,4 +37,10 @@ const TexReplacement *tw_tex_replacement(uint64_t hash, int style, uint32_t w, u
 extern "C" void tw_tex_note_load_screen(const char *lang, int index);
 const std::vector<uint8_t> &tw_tex_compose(const TexReplacement &r, const uint32_t *argb, uint32_t w, uint32_t h);
 bool tw_tex_dump_enabled(void);
+
+// prompt_icons.cpp: a button sheet showing the button its own is mapped to;
+// nullptr for any other texture, and where the mapping is the default.
+extern "C" void tw_prompt_icons_init(const char *game_dir);
+const TexReplacement *tw_prompt_icon(uint64_t hash, int style);
+
 void tw_tex_dump(uint64_t hash, uint32_t offset, uint32_t w, uint32_t h, uint32_t format, const uint32_t *argb);

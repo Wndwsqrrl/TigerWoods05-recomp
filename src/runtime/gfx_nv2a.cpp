@@ -2085,8 +2085,8 @@ bool bind_texture(const Nv2aTexture *tex) {
     e.rb_seq = s.rb_seq;
     // A prompt-style switch re-uploads (replacement in or out).
     const int style = tw_tex_style();
-    // Nor does the upload outlive a change of upscaler or mods setting.
-    const int look = style | tw_ui_upscale_factor() << 4 | (tw_mods_on() ? 256 : 0);
+    // Nor does the upload outlive a change of upscaler, mods or buttons.
+    const int look = style | tw_ui_upscale_factor() << 4 | (tw_mods_on() ? 256 : 0) | (tw_input_pad_revision() & 0xFFFF) << 9;
     if (e.style != look) e.generation = 0;
     // Re-decode only when the guest bytes changed since the last decode (level
     // 0 is hashed; a span that also covers a neighbour only costs a decode).
@@ -2140,9 +2140,13 @@ bool bind_texture(const Nv2aTexture *tex) {
             const bool have = (r->overlay || tw_tex_dump_enabled()) && nv2a_backend_decode_texture(tex, s.argb.data());
             if (have && tw_tex_dump_enabled() && !(dxt && s.s3tc))
                 tw_tex_dump(e.hash, tex->offset, tex->width, tex->height, tex->color, s.argb.data());
-            const std::vector<uint8_t> &px = tw_tex_compose(*r, have ? s.argb.data() : nullptr, tex->width, tex->height);
-            gl.glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), static_cast<GLsizei>(r->w),
-                            static_cast<GLsizei>(r->h), 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            const bool sharp = up && r->upscale_key;
+            const std::vector<uint8_t> &px =
+                sharp ? tw_ui_upscale(r->upscale_key, r->rgba.data(), r->w, r->h, uf)
+                      : tw_tex_compose(*r, have ? s.argb.data() : nullptr, tex->width, tex->height);
+            const uint32_t by = sharp ? static_cast<uint32_t>(uf) : 1u;
+            gl.glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), static_cast<GLsizei>(r->w * by),
+                            static_cast<GLsizei>(r->h * by), 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
             gl.glGenerateMipmap(GL_TEXTURE_2D);
             uint32_t m = 1, d = std::max(r->w, r->h);
             while (d > 1) { d >>= 1; ++m; }
@@ -3525,6 +3529,14 @@ void host_window_main() {
             int fw = 0, fh = 0;
             SDL_GetWindowSizeInPixels(s.window, &fw, &fh);
             tw_touch_event(ev, fw, fh);
+            break;
+        }
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
+            // Only where a key binding names one. VK_LBUTTON ...: left, middle, right, X1, X2.
+            static constexpr int kVk[] = {0, 0x01, 0x04, 0x02, 0x05, 0x06};
+            if (ev.button.which != SDL_TOUCH_MOUSEID && ev.button.button < std::size(kVk))
+                xbox_InputKeySet(kVk[ev.button.button], ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? 1 : 0);
             break;
         }
         case SDL_EVENT_KEY_DOWN:

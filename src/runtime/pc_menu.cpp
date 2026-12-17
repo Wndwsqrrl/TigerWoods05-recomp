@@ -204,18 +204,24 @@ struct Saved {
     uint32_t total = 0, label[kMaxRows]{}, text[2 * kMaxRows]{}, count[kMaxRows]{};
 } g_saved;
 
-void show_texts(uint32_t obj) {
+void show_rows(uint32_t obj) {
+    wr32(obj + kTotal, static_cast<uint32_t>(tw_settings_count()));
     for (int i = 0; i < tw_settings_count(); ++i) {
         const auto n = static_cast<uint32_t>(i);
         put_text(g_setup, entry_of(spare_text(obj, 0, n)), tw_settings_label(i));
         put_text(g_setup, entry_of(spare_text(obj, 1, n)), tw_settings_option(i, 0));
         put_text(g_setup, entry_of(spare_text(obj, 2, n)), tw_settings_option(i, 1));
+        wr32(obj + kLabels + 4 * n, rd32(spare_text(obj, 0, n)));
+        wr32(obj + kTexts + 8 * n, rd32(spare_text(obj, 1, n)));
+        wr32(obj + kTexts + 8 * n + 4, rd32(spare_text(obj, 2, n)));
+        wr32(obj + kCounts + 4 * n, static_cast<uint32_t>(tw_settings_options(i)));
     }
 }
 
 // The screen starts: put the rows of the entry it was opened from in place.
 void on_start(uint32_t obj) {
     const bool ours = rd32(obj + kLabels) == rd32(spare_text(obj, 0, 0));
+    if (g_pc) tw_settings_open();
     if (g_pc == ours) return;
     if (g_pc) {
         g_saved.have = true;
@@ -223,15 +229,7 @@ void on_start(uint32_t obj) {
         std::memcpy(g_saved.label, guest(obj + kLabels), sizeof g_saved.label);
         std::memcpy(g_saved.text, guest(obj + kTexts), sizeof g_saved.text);
         std::memcpy(g_saved.count, guest(obj + kCounts), sizeof g_saved.count);
-        wr32(obj + kTotal, static_cast<uint32_t>(tw_settings_count()));
-        for (int i = 0; i < tw_settings_count(); ++i) {
-            const auto n = static_cast<uint32_t>(i);
-            wr32(obj + kLabels + 4 * n, rd32(spare_text(obj, 0, n)));
-            wr32(obj + kTexts + 8 * n, rd32(spare_text(obj, 1, n)));
-            wr32(obj + kTexts + 8 * n + 4, rd32(spare_text(obj, 2, n)));
-            wr32(obj + kCounts + 4 * n, static_cast<uint32_t>(tw_settings_options(i)));
-        }
-        show_texts(obj);
+        show_rows(obj);
     } else if (g_saved.have) {
         wr32(obj + kTotal, g_saved.total);
         std::memcpy(guest(obj + kLabels), g_saved.label, sizeof g_saved.label);
@@ -246,7 +244,7 @@ void on_start(uint32_t obj) {
 // count, value and first two choices; the others are put there now.
 uint32_t on_read(uint32_t obj) {
     if (!g_pc) return 0;
-    show_texts(obj);
+    show_rows(obj);
     for (int i = 0; i < tw_settings_count(); ++i)
         wr32(obj + kValues + 4 * static_cast<uint32_t>(i), static_cast<uint32_t>(tw_settings_get(i) + 1));
     const uint32_t top = rd32(obj + kScroll), shown = std::min<uint32_t>(rd32(obj + kVisible), 8);
@@ -266,8 +264,9 @@ uint32_t on_store(uint32_t row, uint32_t value) {
     std::vector<int> before;
     for (int i = 0; i < tw_settings_count(); ++i) before.push_back(tw_settings_get(i));
     tw_settings_set(static_cast<int>(row), static_cast<int>(value) - 1);
-    g_refresh = false;
-    for (int i = 0; i < tw_settings_count(); ++i)
+    // Another page, or a choice that was not taken.
+    g_refresh = row == 0 || tw_settings_get(static_cast<int>(row)) != static_cast<int>(value) - 1;
+    for (int i = 0; !g_refresh && i < tw_settings_count(); ++i)
         if (i != static_cast<int>(row) && tw_settings_get(i) != before[static_cast<size_t>(i)]) g_refresh = true;
     tw_settings_save();
     return 1;

@@ -51,6 +51,18 @@ rest.
 
 Saves are kept in `saves/`. SDL3 is built into the program, so there is nothing else to install.
 
+### Android
+
+For 64-bit ARM devices with Android 10 or newer and about 3 GB free. There is no ready-made APK yet;
+build it with `android/gradlew -p android assembleDebug` (needs the Android SDK and NDK).
+
+1. Put your `.iso` or `.xiso` on the device.
+2. Open the app, tap **Choose disc image** and pick it. It is unpacked once, then the game starts.
+3. You can delete the image afterwards.
+
+If it is interrupted, choose the same image again and it carries on. Uninstalling the app deletes the
+game's files and your saves.
+
 ### Settings
 
 Open **Options & Extras > PC SETTINGS** in the game. **PRESET** sets the three rows that cost speed:
@@ -78,6 +90,16 @@ Controllers work as on the Xbox, with **Black** on RB / R1 and **White** on LB /
 | W A S D | Left stick (swing) | 1 / 3 | Left / right trigger |
 | I J K L | Right stick | Enter | Start |
 | Z X C V | A B X Y | Backspace | Back |
+
+**Change the controller's buttons** in the game: Options & Extras > PC SETTINGS, with **SETTINGS PAGE** on
+CONTROLLER. Each row is a button and the one that now does its job; the two swap, so nothing is left
+without a button. RecompLauncher has the same list under its advanced options. The button pictures in
+the game change with it, except on the loading screen that shows the whole controller.
+
+**Change the keyboard's keys** in RecompLauncher (Controls > Keyboard), or in `tw2005.env` with one line
+per button and up to four keys: `RECOMP_KEY_A=Space,Mouse1`. The names are `A` `B` `X` `Y` `WHITE`
+`BLACK` `LEFT_TRIGGER` `RIGHT_TRIGGER` `START` `BACK` `LEFT_THUMB` `RIGHT_THUMB`, and `DPAD_`,
+`LEFT_STICK_` or `RIGHT_STICK_` followed by `UP`, `DOWN`, `LEFT` or `RIGHT`.
 
 ## PlayStation button prompts (optional)
 

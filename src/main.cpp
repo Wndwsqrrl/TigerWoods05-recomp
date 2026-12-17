@@ -55,6 +55,7 @@ extern MCPXAPUState *g_apu_state;
 // src/runtime
 void tw_title_glue_init(void);
 void tw_vfs_init(const char *game_dir, const char *mods_dir);
+void tw_prompt_icons_init(const char *game_dir);   // prompt_icons.cpp
 int tw_saves_resign(const char *save_root);
 void tw_xonline_init(void);
 void tw_gfx_init(void);   // gfx_nv2a.cpp: OpenGL 3.3 / ES 3.0 NV2A back end
@@ -339,7 +340,8 @@ int main(int argc, char **argv) {
     xbox_path_init(game_s.c_str(), save_s.c_str());
     {
         const char *mods = std::getenv("TW05_MODS_DIR");
-        tw_vfs_init(game_s.c_str(), mods && *mods ? mods : "mods");
+        tw_prompt_icons_init(game_s.c_str());
+    tw_vfs_init(game_s.c_str(), mods && *mods ? mods : "mods");
     }
     tw_saves_resign(save_s.c_str());
     xbox_kernel_bridge_init();

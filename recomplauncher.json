@@ -172,6 +172,283 @@
       ]
     },
     {
+      "id": "keys", "label": "Keyboard", "group": "Controls",
+      "help": "Press a key to change it. The mouse wheel does not work.",
+      "bindings": {
+        "separator": ",", "max": 2,
+        "names": { "Return": "Enter", "Mouse Left": "Mouse1", "Mouse Right": "Mouse2", "Mouse Middle": "Mouse3", "Mouse 4": "Mouse4", "Mouse 5": "Mouse5" },
+        "actions": [
+          { "label": "A", "key": "RECOMP_KEY_A" },
+          { "label": "B", "key": "RECOMP_KEY_B" },
+          { "label": "X", "key": "RECOMP_KEY_X" },
+          { "label": "Y", "key": "RECOMP_KEY_Y" },
+          { "label": "White (LB / L1)", "key": "RECOMP_KEY_WHITE" },
+          { "label": "Black (RB / R1)", "key": "RECOMP_KEY_BLACK" },
+          { "label": "Left trigger", "key": "RECOMP_KEY_LEFT_TRIGGER" },
+          { "label": "Right trigger", "key": "RECOMP_KEY_RIGHT_TRIGGER" },
+          { "label": "Start", "key": "RECOMP_KEY_START" },
+          { "label": "Back", "key": "RECOMP_KEY_BACK" },
+          { "label": "D-pad up", "key": "RECOMP_KEY_DPAD_UP" },
+          { "label": "D-pad down", "key": "RECOMP_KEY_DPAD_DOWN" },
+          { "label": "D-pad left", "key": "RECOMP_KEY_DPAD_LEFT" },
+          { "label": "D-pad right", "key": "RECOMP_KEY_DPAD_RIGHT" },
+          { "label": "Swing stick up", "key": "RECOMP_KEY_LEFT_STICK_UP" },
+          { "label": "Swing stick down", "key": "RECOMP_KEY_LEFT_STICK_DOWN" },
+          { "label": "Swing stick left", "key": "RECOMP_KEY_LEFT_STICK_LEFT" },
+          { "label": "Swing stick right", "key": "RECOMP_KEY_LEFT_STICK_RIGHT" },
+          { "label": "Right stick up", "key": "RECOMP_KEY_RIGHT_STICK_UP" },
+          { "label": "Right stick down", "key": "RECOMP_KEY_RIGHT_STICK_DOWN" },
+          { "label": "Right stick left", "key": "RECOMP_KEY_RIGHT_STICK_LEFT" },
+          { "label": "Right stick right", "key": "RECOMP_KEY_RIGHT_STICK_RIGHT" },
+          { "label": "Left stick click", "key": "RECOMP_KEY_LEFT_THUMB" },
+          { "label": "Right stick click", "key": "RECOMP_KEY_RIGHT_THUMB" }
+        ]
+      },
+      "defaults": {
+        "RECOMP_KEY_A": "Z",
+        "RECOMP_KEY_B": "X",
+        "RECOMP_KEY_X": "C",
+        "RECOMP_KEY_Y": "V",
+        "RECOMP_KEY_WHITE": "Q",
+        "RECOMP_KEY_BLACK": "E",
+        "RECOMP_KEY_LEFT_TRIGGER": "1",
+        "RECOMP_KEY_RIGHT_TRIGGER": "3",
+        "RECOMP_KEY_START": "Enter",
+        "RECOMP_KEY_BACK": "Backspace",
+        "RECOMP_KEY_DPAD_UP": "Up",
+        "RECOMP_KEY_DPAD_DOWN": "Down",
+        "RECOMP_KEY_DPAD_LEFT": "Left",
+        "RECOMP_KEY_DPAD_RIGHT": "Right",
+        "RECOMP_KEY_LEFT_STICK_UP": "W",
+        "RECOMP_KEY_LEFT_STICK_DOWN": "S",
+        "RECOMP_KEY_LEFT_STICK_LEFT": "A",
+        "RECOMP_KEY_LEFT_STICK_RIGHT": "D",
+        "RECOMP_KEY_RIGHT_STICK_UP": "I",
+        "RECOMP_KEY_RIGHT_STICK_DOWN": "K",
+        "RECOMP_KEY_RIGHT_STICK_LEFT": "J",
+        "RECOMP_KEY_RIGHT_STICK_RIGHT": "L",
+        "RECOMP_KEY_LEFT_THUMB": "Shift",
+        "RECOMP_KEY_RIGHT_THUMB": "Ctrl"
+      }
+    },
+    {
+      "id": "pad-a", "label": "A / Cross", "group": "Controller buttons", "advanced": true,
+      "help": "Each line is what a button does by default; pick the button to use for it. Two lines can share a button. The button pictures in the game change to match.",
+      "defaults": { "TW05_PAD_A": "A" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_A": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_A": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_A": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_A": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_A": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_A": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_A": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_A": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_A": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_A": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_A": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_A": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-b", "label": "B / Circle", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_B": "B" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_B": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_B": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_B": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_B": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_B": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_B": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_B": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_B": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_B": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_B": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_B": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_B": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-x", "label": "X / Square", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_X": "X" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_X": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_X": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_X": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_X": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_X": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_X": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_X": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_X": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_X": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_X": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_X": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_X": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-y", "label": "Y / Triangle", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_Y": "Y" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_Y": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_Y": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_Y": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_Y": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_Y": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_Y": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_Y": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_Y": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_Y": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_Y": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_Y": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_Y": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-lb", "label": "LB / L1", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_LB": "LB" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_LB": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_LB": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_LB": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_LB": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_LB": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_LB": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_LB": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_LB": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_LB": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_LB": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_LB": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_LB": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-rb", "label": "RB / R1", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_RB": "RB" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_RB": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_RB": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_RB": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_RB": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_RB": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_RB": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_RB": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_RB": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_RB": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_RB": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_RB": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_RB": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-lt", "label": "LT / L2", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_LT": "LT" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_LT": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_LT": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_LT": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_LT": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_LT": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_LT": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_LT": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_LT": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_LT": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_LT": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_LT": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_LT": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-rt", "label": "RT / R2", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_RT": "RT" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_RT": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_RT": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_RT": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_RT": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_RT": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_RT": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_RT": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_RT": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_RT": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_RT": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_RT": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_RT": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-back", "label": "Back / Select", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_BACK": "BACK" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_BACK": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_BACK": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_BACK": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_BACK": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_BACK": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_BACK": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_BACK": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_BACK": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_BACK": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_BACK": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_BACK": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_BACK": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-start", "label": "Start", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_START": "START" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_START": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_START": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_START": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_START": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_START": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_START": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_START": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_START": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_START": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_START": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_START": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_START": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-ls", "label": "L3", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_LS": "LS" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_LS": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_LS": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_LS": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_LS": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_LS": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_LS": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_LS": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_LS": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_LS": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_LS": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_LS": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_LS": "RS" } }
+      ]
+    },
+    {
+      "id": "pad-rs", "label": "R3", "group": "Controller buttons", "advanced": true,
+      "defaults": { "TW05_PAD_RS": "RS" },
+      "choices": [
+        { "label": "A / Cross", "set": { "TW05_PAD_RS": "A" } },
+        { "label": "B / Circle", "set": { "TW05_PAD_RS": "B" } },
+        { "label": "X / Square", "set": { "TW05_PAD_RS": "X" } },
+        { "label": "Y / Triangle", "set": { "TW05_PAD_RS": "Y" } },
+        { "label": "LB / L1", "set": { "TW05_PAD_RS": "LB" } },
+        { "label": "RB / R1", "set": { "TW05_PAD_RS": "RB" } },
+        { "label": "LT / L2", "set": { "TW05_PAD_RS": "LT" } },
+        { "label": "RT / R2", "set": { "TW05_PAD_RS": "RT" } },
+        { "label": "Back / Select", "set": { "TW05_PAD_RS": "BACK" } },
+        { "label": "Start", "set": { "TW05_PAD_RS": "START" } },
+        { "label": "L3", "set": { "TW05_PAD_RS": "LS" } },
+        { "label": "R3", "set": { "TW05_PAD_RS": "RS" } }
+      ]
+    },
+    {
       "id": "intro", "label": "Skip intro movies", "group": "Game",
       "defaults": { "TW05_SKIP_INTRO": "0" },
       "choices": [

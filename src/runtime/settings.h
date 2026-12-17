@@ -13,6 +13,8 @@ void tw_settings_load_env(bool override_process);
 // loaded. After the title defaults, before anything reads them.
 void tw_settings_start_original();
 
+// The rows come in pages: row 0 picks the page, and the rest change with it.
+void tw_settings_open();   // back to the first page
 int tw_settings_count();
 const char *tw_settings_label(int row);
 int tw_settings_options(int row);
@@ -38,6 +40,12 @@ void tw_ui_upscale_set(int factor);
 void tw_input_set_deadzone(float dz);
 void tw_input_set_spin(int layout);
 int tw_input_spin();
+// The controller's buttons, and which of them each one's job is on.
+enum { kTwPadA, kTwPadB, kTwPadX, kTwPadY, kTwPadLb, kTwPadRb, kTwPadLt, kTwPadRt, kTwPadBack, kTwPadStart, kTwPadLs, kTwPadRs, kTwPadButtons };
+const char *tw_input_pad_name(int button);   // as in TW05_PAD_<name>
+int tw_input_pad_map(int job);
+void tw_input_set_pad_map(int job, int button);
+int tw_input_pad_revision();   // another number after each change
 // vfs_io.cpp: loose files and textures from the mod folder.
 void tw_mods_set(bool on);
 bool tw_mods_on();

@@ -18,6 +18,8 @@
  */
 #include "keyboard.h"
 #include "input_map.h"
+#include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -161,16 +163,44 @@ void xbox_InputKeyboardBindings(InputBindings *b)
     }
 }
 
+/* RECOMP_KEY_<CONTROL>=<keys>: other keys for a control, named as in
+ * input_map.c (RECOMP_KEY_A=Space, Mouse1). With none it knows, the control
+ * keeps the map's. */
+static void env_bindings(InputBindings *b)
+{
+    for (int c = 0; c < INPUT_CONTROL_COUNT; c++) {
+        char name[48];
+        InputBindings one = *b;
+        const char *v;
+        snprintf(name, sizeof name, "RECOMP_KEY_%s", xbox_InputMap_ControlName(c));
+        for (char *p = name; *p; p++)
+            *p = (char)toupper((unsigned char)*p);
+        v = getenv(name);
+        if (!v || !*v)
+            continue;
+        if (xbox_InputMap_BindingsParse(&one, c, v) && !one.count[c]) {
+            fprintf(stderr, "[input] %s=%s: no such key\n", name, v);
+            continue;
+        }
+        *b = one;
+    }
+}
+
 void xbox_InputKeyboardState(XBOX_INPUT_STATE *out)
 {
     static DWORD packet;
-    InputBindings b;
+    static InputBindings b;
+    static int have;
     uint8_t down[INPUT_KEY_COUNT];
 
     /* One snapshot of the table, so a poll sees one set of keys. */
     for (int vk = 0; vk < INPUT_KEY_COUNT; vk++)
         down[vk] = s_key_down[vk];
-    xbox_InputKeyboardBindings(&b);
+    if (!have) {
+        xbox_InputKeyboardBindings(&b);
+        env_bindings(&b);
+        have = 1;
+    }
 
     memset(out, 0, sizeof *out);
     /* Buttons set their bit, analog keys read 255 (a title that reads

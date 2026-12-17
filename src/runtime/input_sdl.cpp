@@ -15,6 +15,10 @@
 //
 // TW05_STICK_DEADZONE (0..0.5, default 0.08) sets the radial deadzone.
 //
+// TW05_PAD_<BUTTON>=<button> (A B X Y LB RB LT RT BACK START LS RS): the
+// physical button that does what <BUTTON> does by default. Applied before the
+// mapping above, so spin and the menus' PlayStation layout follow it.
+//
 // The on-screen touch pad (touch_pad.cpp) is port 0's pad while it is shown
 // (RECOMP_TOUCH_CONTROLS=1: merged with a physical pad there).
 
@@ -35,7 +39,9 @@ extern "C" int tw_gfx_in_world(void);   // gfx_nv2a.cpp
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <mutex>
+#include <string>
 
 namespace {
 
@@ -90,6 +96,26 @@ std::atomic<bool> g_port0_open{false};
 bool g_sdl_ok = false;
 std::chrono::steady_clock::time_point g_next_scan{};
 std::atomic<float> g_deadzone{0.08f};
+// Which physical button each one's job is on (kTwPad*).
+struct PadMap {
+    std::array<std::atomic<uint8_t>, kTwPadButtons> at;
+    PadMap() {
+        for (int i = 0; i < kTwPadButtons; ++i) {
+            const std::string key = std::string("TW05_PAD_") + tw_input_pad_name(i);
+            const char *e = std::getenv(key.c_str());
+            int from = i;
+            for (int k = 0; e && k < kTwPadButtons; ++k)
+                if (SDL_strcasecmp(e, tw_input_pad_name(k)) == 0) from = k;
+            at[static_cast<size_t>(i)] = static_cast<uint8_t>(from);
+        }
+    }
+};
+std::atomic<int> g_pad_revision{0};
+PadMap &pad_map() {
+    static PadMap m;
+    return m;
+}
+
 std::atomic<int> g_spin{-2};   // TW05_SPIN_LAYOUT: -1 as the prompts, 0 ps2, 1 xbox; -2 not read yet
 
 // Touch pad as port 0 (caller holds g_lock for the packet state).
@@ -189,18 +215,34 @@ void maybe_rescan_locked() {
 XboxGamepad read_pad(SDL_Gamepad *pad) {
     XboxGamepad g{};
     auto btn = [pad](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
-    auto analog = [&](SDL_GamepadButton b) -> uint8_t { return btn(b) ? 255 : 0; };
+    // A button's job, read from the physical button it is mapped to.
+    auto pressure = [&](int job) -> uint8_t {
+        static constexpr SDL_GamepadButton kButton[] = {
+            SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+            SDL_GAMEPAD_BUTTON_INVALID, SDL_GAMEPAD_BUTTON_INVALID,
+            SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK};
+        static_assert(std::size(kButton) == kTwPadButtons);
+        const int from = tw_input_pad_map(job);
+        if (from == kTwPadLt || from == kTwPadRt)
+            return trigger_to_byte(SDL_GetGamepadAxis(
+                pad, from == kTwPadLt ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+        return btn(kButton[from]) ? 255 : 0;
+    };
+    auto held = [&](int job) { return pressure(job) >= 96; };   // a trigger as a button: past a third
+    auto analog = [&](int job) -> uint8_t { return held(job) ? 255 : 0; };
 
     if (btn(SDL_GAMEPAD_BUTTON_DPAD_UP)) g.wButtons |= kDpadUp;
     if (btn(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) g.wButtons |= kDpadDown;
     if (btn(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) g.wButtons |= kDpadLeft;
     if (btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) g.wButtons |= kDpadRight;
-    if (btn(SDL_GAMEPAD_BUTTON_START)) g.wButtons |= kStart;
-    if (btn(SDL_GAMEPAD_BUTTON_BACK)) g.wButtons |= kBack;
-    if (btn(SDL_GAMEPAD_BUTTON_LEFT_STICK)) g.wButtons |= kLeftThumb;
-    if (btn(SDL_GAMEPAD_BUTTON_RIGHT_STICK)) g.wButtons |= kRightThumb;
+    if (held(kTwPadStart)) g.wButtons |= kStart;
+    if (held(kTwPadBack)) g.wButtons |= kBack;
+    if (held(kTwPadLs)) g.wButtons |= kLeftThumb;
+    if (held(kTwPadRs)) g.wButtons |= kRightThumb;
 
-    g.bAnalogButtons[kA] = analog(SDL_GAMEPAD_BUTTON_SOUTH);
+    g.bAnalogButtons[kA] = analog(kTwPadA);
     // Under PlayStation prompts the buttons follow the PS2 release, which
     // does not map the Xbox one's functions the same way everywhere:
     //   menus:   Back (B) is Triangle, GameFace (Y) is Circle, the tabs
@@ -210,13 +252,13 @@ XboxGamepad read_pad(SDL_Gamepad *pad) {
     const bool ps = tw_tex_style() == 1;
     const bool menu_ps = ps && !tw_gfx_in_world();
     const bool l1_spin = tw_gfx_in_world() && tw_input_spin() == 0;   // TW05_SPIN_LAYOUT
-    g.bAnalogButtons[kB] = analog(menu_ps ? SDL_GAMEPAD_BUTTON_NORTH : SDL_GAMEPAD_BUTTON_EAST);
-    g.bAnalogButtons[kX] = analog(SDL_GAMEPAD_BUTTON_WEST);
-    g.bAnalogButtons[kY] = analog(menu_ps ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_NORTH);
-    g.bAnalogButtons[kBlack] = analog(l1_spin ? SDL_GAMEPAD_BUTTON_LEFT_SHOULDER : SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-    g.bAnalogButtons[kWhite] = analog(l1_spin ? SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER : SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
-    g.bAnalogButtons[kLTrig] = trigger_to_byte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
-    g.bAnalogButtons[kRTrig] = trigger_to_byte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+    g.bAnalogButtons[kB] = analog(menu_ps ? kTwPadY : kTwPadB);
+    g.bAnalogButtons[kX] = analog(kTwPadX);
+    g.bAnalogButtons[kY] = analog(menu_ps ? kTwPadB : kTwPadY);
+    g.bAnalogButtons[kBlack] = analog(l1_spin ? kTwPadLb : kTwPadRb);
+    g.bAnalogButtons[kWhite] = analog(l1_spin ? kTwPadRb : kTwPadLb);
+    g.bAnalogButtons[kLTrig] = pressure(kTwPadLt);
+    g.bAnalogButtons[kRTrig] = pressure(kTwPadRt);
 
     stick(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY),
           g.sThumbLX, g.sThumbLY);
@@ -273,6 +315,17 @@ bool hold_file(XboxGamepad &g) {
 
 void tw_input_set_deadzone(float dz) { g_deadzone = std::clamp(dz, 0.0f, 0.5f); }
 void tw_input_set_spin(int layout) { g_spin = layout; }
+
+const char *tw_input_pad_name(int button) {
+    static constexpr const char *kNames[] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "BACK", "START", "LS", "RS"};
+    static_assert(std::size(kNames) == kTwPadButtons);
+    return button >= 0 && button < kTwPadButtons ? kNames[button] : "";
+}
+int tw_input_pad_map(int job) { return pad_map().at[static_cast<size_t>(job)].load(std::memory_order_relaxed); }
+void tw_input_set_pad_map(int job, int button) {
+    if (pad_map().at[static_cast<size_t>(job)].exchange(static_cast<uint8_t>(button)) != button) ++g_pad_revision;
+}
+int tw_input_pad_revision() { return g_pad_revision.load(std::memory_order_relaxed); }
 int tw_input_spin() {
     int v = g_spin;
     if (v == -2) {

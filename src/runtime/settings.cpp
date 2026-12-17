@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <string>
@@ -62,11 +63,17 @@ constexpr std::array<float, 5> kScale{1.0f, 1.5f, 2.25f, 3.0f, 4.5f};
 constexpr std::array<float, 5> kAniso{1, 2, 4, 8, 16};
 constexpr std::array<float, 6> kDeadzone{0.0f, 0.05f, 0.08f, 0.12f, 0.16f, 0.20f};
 
-enum { kPreset, kRes, kWindow, kAspect, kFullFrame, kAf, kUpscale, kPacing, kPrompts, kSpin, kDz, kMods, kIntro, kFps, kRows };
+enum { kPreset, kRes, kWindow, kAspect, kFullFrame, kAf, kUpscale, kPacing, kPrompts, kSpin, kDz, kMods, kIntro, kFps,
+       kButtons, kPadRow };
+constexpr int kPad = kPadRow, kRows = kPad + kTwPadButtons;   // a row per button
+bool is_pad(int row) { return row >= kPad && row < kRows; }
+
+int row_get(int row);
+void row_set(int row, int option);
 
 void apply_frame() {
-    tw_gfx_set_frame(kScale[static_cast<size_t>(tw_settings_get(kRes))], tw_settings_get(kAspect) == 0,
-                     tw_settings_get(kFullFrame) == 0);
+    tw_gfx_set_frame(kScale[static_cast<size_t>(row_get(kRes))], row_get(kAspect) == 0,
+                     row_get(kFullFrame) == 0);
 }
 
 // PRESET: the three rows that cost speed, or (DEFAULTS) every row. Measured on
@@ -78,7 +85,7 @@ enum { kCustom, kLow, kBalanced, kHigh, kDefaults, kXboxPs2 };
 struct Graphics { int res, af, upscale; };
 constexpr Graphics kGraphics[] = {{}, {0, 1, 1}, {2, 4, 0}, {3, 4, 0}};
 constexpr int kKeep = -1;
-constexpr int kDefault[kRows] = {kKeep, 2, kTwWindowed, 0, 0, 4, 0, 0, 0, kKeep, 2, 0, 0, 1};   // in row order
+constexpr int kDefault[] = {kKeep, 2, kTwWindowed, 0, 0, 4, 0, 0, 0, kKeep, 2, 0, 0, 1, 0};   // in row order
 
 int initial_preset();
 void spin_default();
@@ -86,7 +93,9 @@ void spin_default();
 // XBOX / PS2: the game as the consoles ran it. Only TW05_ORIGINAL=1 is kept
 // for it: the player's own choices stay in tw2005.env and come back with any
 // other preset. The window and the controls are theirs either way.
-constexpr int kOriginal[kRows] = {kKeep, 0, kKeep, 1, 0, 0, 1, 0, kKeep, kKeep, kKeep, 1, 0, 0};   // in row order
+constexpr int kOriginal[] = {kKeep, 0, kKeep, 1, 0, 0, 1, 0, kKeep, kKeep, kKeep, 1, 0, 0, kKeep};   // in row order
+static_assert(std::size(kDefault) == kPad && std::size(kOriginal) == kPad);
+int original(int row) { return row < kPad ? kOriginal[row] : kKeep; }
 bool g_original = false, g_original_changed = false;
 std::array<int, kRows> g_own{};   // the rows kOriginal covers, as they were
 
@@ -98,9 +107,9 @@ void set_original(bool on) {
 void apply_preset(int o) {
     if (o == kXboxPs2) {
         for (int i = 0; i < kRows; ++i)
-            if (kOriginal[i] != kKeep) {
-                g_own[static_cast<size_t>(i)] = tw_settings_get(i);
-                tw_settings_set(i, kOriginal[i]);
+            if (original(i) != kKeep) {
+                g_own[static_cast<size_t>(i)] = row_get(i);
+                row_set(i, original(i));
             }
         set_original(true);
         return;
@@ -108,21 +117,32 @@ void apply_preset(int o) {
     if (g_original) {
         set_original(false);
         for (int i = 0; i < kRows; ++i)
-            if (kOriginal[i] != kKeep) tw_settings_set(i, g_own[static_cast<size_t>(i)]);
+            if (original(i) != kKeep) row_set(i, g_own[static_cast<size_t>(i)]);
     }
     if (o == kDefaults) {
-        for (int i = 0; i < kRows; ++i)
-            if (kDefault[i] != kKeep) tw_settings_set(i, kDefault[i]);
+        for (int i = 0; i < kPad; ++i)
+            if (kDefault[i] != kKeep) row_set(i, kDefault[i]);
         spin_default();
     } else if (o != kCustom) {
-        tw_settings_set(kRes, kGraphics[o].res);
-        tw_settings_set(kAf, kGraphics[o].af);
-        tw_settings_set(kUpscale, kGraphics[o].upscale);
+        row_set(kRes, kGraphics[o].res);
+        row_set(kAf, kGraphics[o].af);
+        row_set(kUpscale, kGraphics[o].upscale);
     }
 }
 
-const std::vector<Row> &rows() {
-    static const std::vector<Row> r = {
+// What the buttons are called on screen, on either controller.
+constexpr const char *kPadText[] = {"A / CROSS", "B / CIRCLE", "X / SQUARE", "Y / TRIANGLE", "LB / L1", "RB / R1",
+                                    "LT / L2", "RT / R2", "BACK / SELECT", "START", "L3", "R3"};
+static_assert(std::size(kPadText) == kTwPadButtons);
+
+bool default_buttons() {
+    for (int i = 0; i < kTwPadButtons; ++i)
+        if (tw_input_pad_map(i) != i) return false;
+    return true;
+}
+
+std::vector<Row> make_rows() {
+    std::vector<Row> r = {
         {"PRESET",
          {{"CUSTOM", {}}, {"LOW END PC", {}}, {"BALANCED", {}}, {"HIGH END PC", {}}, {"DEFAULTS", {}}, {"XBOX / PS2", {}}},
          initial_preset, apply_preset},
@@ -214,7 +234,24 @@ const std::vector<Row> &rows() {
          {{"OFF", {{"TW05_FPS", "0"}}}, {"TITLE BAR", {{"TW05_FPS", "1"}}}},
          [] { return env_on("TW05_FPS", true) ? 1 : 0; },
          [](int o) { tw_gfx_set_fps_title(o == 1); }},
+        {"BUTTON MAPPING", {{"DEFAULT", {}}, {"CUSTOM", {}}}, nullptr, nullptr, [] { return default_buttons() ? 0 : 1; }},
     };
+    // One per button: what it does by default, and the button that does it now.
+    static const std::array<std::string, kTwPadButtons> keys = [] {
+        std::array<std::string, kTwPadButtons> k;
+        for (int i = 0; i < kTwPadButtons; ++i) k[static_cast<size_t>(i)] = std::string("TW05_PAD_") + tw_input_pad_name(i);
+        return k;
+    }();
+    for (int i = 0; i < kTwPadButtons; ++i) {
+        Row row{kPadText[i], {}, nullptr, nullptr};
+        for (int b = 0; b < kTwPadButtons; ++b)
+            row.options.push_back({kPadText[b], {{keys[static_cast<size_t>(i)].c_str(), tw_input_pad_name(b)}}});
+        r.push_back(std::move(row));
+    }
+    return r;
+}
+const std::vector<Row> &rows() {
+    static const std::vector<Row> r = make_rows();
     return r;
 }
 
@@ -231,7 +268,8 @@ struct Values {
     std::array<bool, kRows> changed{};
     bool spin_auto = false;   // back to following the prompts, which no option says
     Values() {
-        for (size_t i = 0; i < at.size(); ++i) at[i] = rows()[i].initial();
+        for (size_t i = 0; i < at.size(); ++i)
+            if (rows()[i].initial) at[i] = rows()[i].initial();
     }
 };
 Values &values() {
@@ -253,6 +291,23 @@ void put_env(const char *k, const char *v) {
 }
 
 bool valid(int row) { return row >= 0 && row < kRows; }
+
+// Puts a job on another button. The job that button had takes the old one, so
+// none is left without a button. Stepping through the choices starts over from
+// the mapping before the first step: passing a button does not disturb it.
+void map_button(int job, int button) {
+    static int last = -1;
+    static std::array<int, kTwPadButtons> before{}, now{};
+    std::array<int, kTwPadButtons> cur{};
+    for (int i = 0; i < kTwPadButtons; ++i) cur[static_cast<size_t>(i)] = tw_input_pad_map(i);
+    if (job != last || cur != now) before = cur;
+    last = job;
+    now = before;
+    for (int i = 0; i < kTwPadButtons; ++i)
+        if (i != job && now[static_cast<size_t>(i)] == button) now[static_cast<size_t>(i)] = before[static_cast<size_t>(job)];
+    now[static_cast<size_t>(job)] = button;
+    for (int i = 0; i < kTwPadButtons; ++i) tw_input_set_pad_map(i, now[static_cast<size_t>(i)]);
+}
 
 std::string trimmed(const std::string &v) {
     const size_t a = v.find_first_not_of(" \t\r"), b = v.find_last_not_of(" \t\r");
@@ -284,53 +339,96 @@ void tw_settings_load_env(bool override_process) {
 void tw_settings_start_original() {
     if (!env_on("TW05_ORIGINAL", false)) return;
     for (int i = 0; i < kRows; ++i) {
-        if (kOriginal[i] == kKeep) continue;
+        if (original(i) == kKeep) continue;
         const Row &r = rows()[static_cast<size_t>(i)];
         g_own[static_cast<size_t>(i)] = r.initial();
-        for (const auto &[k, val] : r.options[static_cast<size_t>(kOriginal[i])].env) put_env(k, val);
+        for (const auto &[k, val] : r.options[static_cast<size_t>(original(i))].env) put_env(k, val);
     }
     g_original = true;
     std::printf("[BOOT] XBOX / PS2 preset: the original picture, no extras\n");
 }
 
-int tw_settings_count() { return kRows; }
-const char *tw_settings_label(int row) { return valid(row) ? rows()[static_cast<size_t>(row)].label : ""; }
-int tw_settings_options(int row) {
-    return valid(row) ? static_cast<int>(rows()[static_cast<size_t>(row)].options.size()) : 0;
-}
-const char *tw_settings_option(int row, int option) {
-    if (option < 0 || option >= tw_settings_options(row)) return "";
+namespace {
+
+const char *row_label(int row) { return valid(row) ? rows()[static_cast<size_t>(row)].label : ""; }
+int row_options(int row) { return valid(row) ? static_cast<int>(rows()[static_cast<size_t>(row)].options.size()) : 0; }
+const char *row_option(int row, int option) {
+    if (option < 0 || option >= row_options(row)) return "";
     // Why PLAYSTATION would change nothing.
     if (row == kPrompts && option == 2 && !tw_tex_ps_pack()) return "PS (NO PACK)";
     return rows()[static_cast<size_t>(row)].options[static_cast<size_t>(option)].text;
 }
 
-int tw_settings_get(int row) {
+int row_get(int row) {
     if (!valid(row)) return 0;
+    if (is_pad(row)) return tw_input_pad_map(row - kPad);
     const Row &r = rows()[static_cast<size_t>(row)];
     return r.live ? r.live() : values().at[static_cast<size_t>(row)];
 }
 
-void tw_settings_set(int row, int option) {
-    if (option < 0 || option >= tw_settings_options(row) || tw_settings_get(row) == option) return;
+void set_buttons(int row, int option) {
+    if (row == kButtons) {
+        if (option != 0) return;   // CUSTOM is what changing a button makes it
+        for (int i = 0; i < kTwPadButtons; ++i) tw_input_set_pad_map(i, i);
+    } else {
+        map_button(row - kPad, option);
+    }
+    for (int i = kPad; i < kRows; ++i) values().changed[static_cast<size_t>(i)] = true;
+    std::fprintf(stderr, "[SETTINGS] %s: %s\n", row_label(row), row_option(row, option));
+}
+
+void row_set(int row, int option) {
+    if (option < 0 || option >= row_options(row) || row_get(row) == option) return;
+    if (row == kButtons || is_pad(row)) return set_buttons(row, option);
     Values &v = values();
     v.at[static_cast<size_t>(row)] = option;
     v.changed[static_cast<size_t>(row)] = true;
     if (row == kSpin) v.spin_auto = false;
     rows()[static_cast<size_t>(row)].apply(option);
     if (g_original && row != kPreset) {
-        if (kOriginal[row] == kKeep) {   // not part of it
-            std::fprintf(stderr, "[SETTINGS] %s: %s\n", tw_settings_label(row), tw_settings_option(row, option));
+        if (original(row) == kKeep) {   // not part of it
+            std::fprintf(stderr, "[SETTINGS] %s: %s\n", row_label(row), row_option(row, option));
             return;
         }
         // The rest stays as it is on screen, so all of it is written.
         set_original(false);
         for (int i = 0; i < kRows; ++i)
-            if (kOriginal[i] != kKeep) v.changed[static_cast<size_t>(i)] = true;
+            if (original(i) != kKeep) v.changed[static_cast<size_t>(i)] = true;
     }
     // Any other row makes it a custom set; a preset's own changes do not.
     v.at[kPreset] = row == kPreset ? option : static_cast<int>(kCustom);
-    std::fprintf(stderr, "[SETTINGS] %s: %s\n", tw_settings_label(row), tw_settings_option(row, option));
+    std::fprintf(stderr, "[SETTINGS] %s: %s\n", row_label(row), row_option(row, option));
+}
+
+// The screen has room for 14 rows, so there are two pages of them.
+constexpr int kGeneral[] = {kPreset, kRes, kWindow, kAspect, kFullFrame, kAf, kUpscale, kPacing, kPrompts, kMods, kIntro, kFps};
+constexpr int kController[] = {kButtons, kPad + kTwPadA, kPad + kTwPadB, kPad + kTwPadX, kPad + kTwPadY, kPad + kTwPadLb,
+                               kPad + kTwPadRb, kPad + kTwPadLt, kPad + kTwPadRt, kPad + kTwPadBack, kPad + kTwPadStart,
+                               kSpin, kDz};
+static_assert(std::size(kGeneral) < 14 && std::size(kController) < 14);
+int g_page = 0;
+
+int page_rows() { return static_cast<int>(g_page ? std::size(kController) : std::size(kGeneral)); }
+// A line of the screen -> its row; -1 for the page's own line and any other.
+int row_at(int line) {
+    if (line < 1 || line > page_rows()) return -1;
+    return g_page ? kController[line - 1] : kGeneral[line - 1];
+}
+
+}  // namespace
+
+void tw_settings_open() { g_page = 0; }
+int tw_settings_count() { return 1 + page_rows(); }
+const char *tw_settings_label(int line) { return line == 0 ? "SETTINGS PAGE" : row_label(row_at(line)); }
+int tw_settings_options(int line) { return line == 0 ? 2 : row_options(row_at(line)); }
+const char *tw_settings_option(int line, int option) {
+    if (line == 0) return option == 0 ? "GENERAL" : option == 1 ? "CONTROLLER" : "";
+    return row_option(row_at(line), option);
+}
+int tw_settings_get(int line) { return line == 0 ? g_page : row_get(row_at(line)); }
+void tw_settings_set(int line, int option) {
+    if (line == 0) g_page = option == 1 ? 1 : 0;
+    else row_set(row_at(line), option);
 }
 
 // Only rows changed here are written: a switch given on the command line for
@@ -339,8 +437,8 @@ void tw_settings_save() {
     Values &v = values();
     std::map<std::string, std::string> put;
     for (int i = 0; i < kRows; ++i) {
-        if (!v.changed[static_cast<size_t>(i)] || (g_original && kOriginal[i] != kKeep)) continue;
-        for (const auto &[k, val] : rows()[static_cast<size_t>(i)].options[static_cast<size_t>(tw_settings_get(i))].env)
+        if (!v.changed[static_cast<size_t>(i)] || (g_original && original(i) != kKeep)) continue;
+        for (const auto &[k, val] : rows()[static_cast<size_t>(i)].options[static_cast<size_t>(row_get(i))].env)
             put[k] = val;
     }
     if (v.changed[kSpin] && v.spin_auto) put["TW05_SPIN_LAYOUT"] = "auto";
