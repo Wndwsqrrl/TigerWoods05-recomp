@@ -168,8 +168,9 @@ void rescan_locked() {
     int ps = 0;
     g_port0_open = g_ports[0].pad != nullptr;
     if (SDL_Gamepad *pad = g_ports[0].pad) {
-        const SDL_GamepadType t = SDL_GetGamepadType(pad);
-        ps = t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5;
+        // The real type too: a mapping may call a PlayStation pad standard.
+        for (const SDL_GamepadType t : {SDL_GetGamepadType(pad), SDL_GetRealGamepadType(pad)})
+            ps |= t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5;
     }
     if (g_port0_ps.exchange(ps) != ps)
         SDL_Log("[input] port 0 prompts: %s", ps ? "PlayStation" : "Xbox");

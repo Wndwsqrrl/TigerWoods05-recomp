@@ -7,6 +7,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# The C++ runtime is linked in: a release starts on a PC without the Visual C++
+# redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "64-bit host required (x86_64 or arm64)")
 endif()
@@ -158,6 +162,8 @@ if(MSVC)
     target_compile_definitions(tw2005 PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_definitions(tw05_runtime PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_link_options(tw2005 PRIVATE /LARGEADDRESSAWARE /MAP)
+    # A window, no console beside it; started without one, the log goes to tw2005.log.
+    target_link_options(tw2005 PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT tw2005)
     set_target_properties(tw2005 PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()

@@ -43,6 +43,7 @@ Folder g_prompts[kStyles];      // assets/prompts_<style>; [0] unused
 std::mutex g_mu;
 std::unordered_map<uint64_t, std::unique_ptr<TexReplacement>> g_loaded[kStyles];
 std::atomic<int> g_mode{-1};    // -1 auto, else a fixed style
+std::atomic<bool> g_ps_pack{false};   // assets/prompts_ps holds prompts
 fs::path g_load_dir[kStyles];   // assets/prompts_<style>/load; [0] unused
 std::string g_load_pending;     // "<lang>_<index>" opened, picture not yet seen
 
@@ -77,6 +78,7 @@ void init() {
     index_folder(g_mods, fs::path(m && *m ? m : "mods") / "textures");
     const char *a = std::getenv("TW05_ASSETS_DIR");
     index_folder(g_prompts[1], fs::path(a && *a ? a : "assets") / "prompts_ps");
+    g_ps_pack = !g_prompts[1].files.empty();
     g_load_dir[1] = fs::path(a && *a ? a : "assets") / "prompts_ps" / "load";
     const char *p = std::getenv("RECOMP_BUTTON_PROMPTS");
     g_mode = !p || !*p || !std::strcmp(p, "auto") ? -1 : !std::strcmp(p, "ps") ? 1 : 0;
@@ -109,10 +111,19 @@ std::unique_ptr<TexReplacement> load_png(const fs::path &file, bool mod) {
 
 }  // namespace
 
+// Without the PlayStation pack the screen can only show Xbox buttons, so the
+// style (and with it input_sdl.cpp's button layout) stays Xbox as well: a
+// DualSense's Circle then is the B the screen shows.
 int tw_tex_style(void) {
     std::call_once(g_once, init);
+    if (!g_ps_pack) return 0;
     if (const int m = g_mode; m >= 0) return m;
     return tw_input_port0_playstation() ? 1 : 0;
+}
+
+bool tw_tex_ps_pack(void) {
+    std::call_once(g_once, init);
+    return g_ps_pack;
 }
 
 void tw_tex_set_prompts(int mode) {

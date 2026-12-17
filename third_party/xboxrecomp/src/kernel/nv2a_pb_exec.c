@@ -26,6 +26,9 @@
  */
 #include <math.h>
 #include <stdio.h>
+
+int xbox_log_verbose(void);   /* kernel_bridge.c: RECOMP_VERBOSE */
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4383,7 +4386,7 @@ static void draw_primitive(void)
     if (!s_gpu.prim || !s_gpu.idx_count)
         return;
     s_gpu.draws++;
-    if ((s_gpu.draws % 200) == 0)
+    if ((s_gpu.draws % 200) == 0 && xbox_log_verbose())
         fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
     s_gpu.verts += s_gpu.idx_count;
 
@@ -5685,6 +5688,8 @@ void nv2a_pb_exec_report(void)
         static int done;
         if (!done) { done = 1; find_quad_vertices(); }
     }
+    if (!xbox_log_verbose())
+        return;
     int i, j;
 
     {

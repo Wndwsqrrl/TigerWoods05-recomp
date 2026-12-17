@@ -22,6 +22,9 @@ struct TexReplacement {
 // Active prompt style, RECOMP_BUTTON_PROMPTS=auto|xbox|ps: 0 Xbox (the
 // title's own), 1 PlayStation. auto follows the gamepad on port 0.
 int tw_tex_style(void);
+
+// Whether the PlayStation prompt pack (scripts/extract_ps2_prompts.py) is there.
+bool tw_tex_ps_pack(void);
 // w, h: the guest texture's size (a loading screen is matched by it, below).
 const TexReplacement *tw_tex_replacement(uint64_t hash, int style, uint32_t w, uint32_t h);
 

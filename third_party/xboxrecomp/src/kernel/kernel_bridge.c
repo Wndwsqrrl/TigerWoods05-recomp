@@ -46,6 +46,18 @@
 #include <ctype.h>
 #include <wctype.h>
 
+/* RECOMP_VERBOSE=1: the running commentary (every file read, the kernel call
+ * ranking, draw counts, the GPU report). Off, the log keeps what is news. */
+int xbox_log_verbose(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("RECOMP_VERBOSE");
+        on = v && *v && *v != '0';
+    }
+    return on;
+}
+
 /* Access to recompiled code registers. Per-thread: RECOMP_TLS comes from
  * xbox_memory_layout.h and must match the definitions there -- a plain extern
  * here binds to the TLS template rather than the calling thread's copy, which
@@ -4909,7 +4921,7 @@ static void bridge_NtReadFile(void)
     /* What a read actually delivered. A decoder that rejects its input cannot
      * say whether the bytes were wrong or the read was, and the two look
      * identical from inside the title -- the first bytes settle it. */
-    {
+    if (xbox_log_verbose()) {
         const uint8_t *p = (const uint8_t *)XBOX_TO_NATIVE(buffer_va);
         uint32_t got = (uint32_t)ios.Information;
         /* The offset matters as much as the length. A title streaming a pack
@@ -11669,7 +11681,7 @@ static void kernel_thunk_dispatch_body(void)
         fflush(stderr);
     }
 
-    {
+    if (xbox_log_verbose()) {
         static DWORD last_summary_tick = 0;
         DWORD now = GetTickCount();
         if (last_summary_tick == 0) last_summary_tick = now;

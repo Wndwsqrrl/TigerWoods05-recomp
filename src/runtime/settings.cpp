@@ -3,6 +3,7 @@
 // the choices are kept.
 
 #include "settings.h"
+#include "tex_replace.h"
 
 #include <array>
 #include <cmath>
@@ -21,7 +22,11 @@ extern "C" void nv2a_pb_exec_set_flip_pacing(int mode);   // xboxrecomp nv2a_pb_
 
 namespace {
 
-constexpr const char *kEnvFile = "tw2005.env";
+// TW05_SETTINGS_FILE: another place for it (a launcher keeps it with the saves).
+const char *env_file() {
+    const char *e = std::getenv("TW05_SETTINGS_FILE");
+    return e && *e ? e : "tw2005.env";
+}
 
 using Env = std::vector<std::pair<const char *, const char *>>;
 struct Option {
@@ -213,23 +218,28 @@ void spin_default() {
 
 bool valid(int row) { return row >= 0 && row < kRows; }
 
-// "KEY=VALUE" -> KEY; empty for a comment or anything else.
+std::string trimmed(const std::string &v) {
+    const size_t a = v.find_first_not_of(" \t\r"), b = v.find_last_not_of(" \t\r");
+    return a == std::string::npos ? std::string() : v.substr(a, b - a + 1);
+}
+
+// "KEY=VALUE" (spaces around either allowed) -> KEY; empty for a comment or
+// anything else.
 std::string key_of(const std::string &line) {
     const size_t eq = line.find('=');
-    if (line.empty() || line[0] == '#' || eq == std::string::npos) return {};
-    return line.substr(0, eq);
+    const std::string key = eq == std::string::npos ? std::string() : trimmed(line.substr(0, eq));
+    return key.empty() || key[0] == '#' || key[0] == ';' || key[0] == '[' ? std::string() : key;
 }
 
 }  // namespace
 
 void tw_settings_load_env(bool override_process) {
-    std::ifstream f(kEnvFile);
+    std::ifstream f(env_file());
     for (std::string line; std::getline(f, line);) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
         const std::string key = key_of(line);
         if (key.empty()) continue;
         if (!override_process && std::getenv(key.c_str())) continue;
-        const std::string value = line.substr(key.size() + 1);
+        const std::string value = trimmed(line.substr(line.find('=') + 1));
 #if defined(_WIN32)
         _putenv_s(key.c_str(), value.c_str());
 #else
@@ -246,6 +256,8 @@ int tw_settings_options(int row) {
 }
 const char *tw_settings_option(int row, int option) {
     if (option < 0 || option >= tw_settings_options(row)) return "";
+    // Why PLAYSTATION would change nothing.
+    if (row == kPrompts && option == 2 && !tw_tex_ps_pack()) return "PS (NO PACK)";
     return rows()[static_cast<size_t>(row)].options[static_cast<size_t>(option)].text;
 }
 
@@ -281,7 +293,7 @@ void tw_settings_save() {
     if (put.empty()) return;
     std::vector<std::string> lines;
     {
-        std::ifstream f(kEnvFile);
+        std::ifstream f(env_file());
         for (std::string line; std::getline(f, line);) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (const auto it = put.find(key_of(line)); it != put.end()) {
@@ -294,7 +306,7 @@ void tw_settings_save() {
     if (lines.empty()) lines.push_back("# Written by the in-game PC SETTINGS screen; KEY=VALUE, # comments.");
     for (const auto &[k, val] : put) lines.push_back(k + "=" + val);
     // Whole or not at all: a temporary file renamed over the old one.
-    const std::string tmp = std::string(kEnvFile) + ".tmp";
+    const std::string tmp = std::string(env_file()) + ".tmp";
     {
         std::ofstream f(tmp, std::ios::trunc);
         for (const std::string &l : lines) f << l << '\n';
@@ -304,11 +316,11 @@ void tw_settings_save() {
         }
     }
     std::error_code ec;
-    std::filesystem::rename(tmp, kEnvFile, ec);
+    std::filesystem::rename(tmp, env_file(), ec);
     if (ec) {
-        std::fprintf(stderr, "[SETTINGS] cannot replace %s: %s\n", kEnvFile, ec.message().c_str());
+        std::fprintf(stderr, "[SETTINGS] cannot replace %s: %s\n", env_file(), ec.message().c_str());
         return;
     }
     v.changed.fill(false);
-    std::fprintf(stderr, "[SETTINGS] saved to %s\n", kEnvFile);
+    std::fprintf(stderr, "[SETTINGS] saved to %s\n", env_file());
 }

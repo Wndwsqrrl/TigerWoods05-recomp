@@ -1,14 +1,32 @@
 #!/usr/bin/env python3
-"""Import a PS2 Tiger Woods PGA TOUR 2005 profile as an Xbox save.
+"""Import a PS2 or Original Xbox Tiger Woods PGA TOUR 2005 save.
 
-    python scripts/import_ps2_save.py <save> [--slot N] [--saves saves]
-    python scripts/import_ps2_save.py <save-or-xbox-file> --inspect
+    python scripts/import_ps2_save.py                      pick a save in a window
+    python scripts/import_ps2_save.py --gui                the same window, no picker yet
+    python scripts/import_ps2_save.py <save> [--slot N] [--saves saves] [--json]
+    python scripts/import_ps2_save.py <save> --inspect     look only, write nothing
 
-<save> is a whole PS2 memory card image (.ps2 / .mcd, PCSX2 or a raw dump,
-with or without ECC) holding the game's BASLUS-21002 folder, or an export of
-that folder: an EMS .psu, an Action Replay .max, or the raw folder (or its
-BASLUS-21002 file). CodeBreaker .cbs exports are encrypted with
-CodeBreaker's own key, which is not included; convert them to .psu first.
+Needs Python 3.8 or newer and nothing else: no game files, no disc image, no
+extra packages. The window needs tkinter (on Linux often its own package,
+python3-tk).
+
+PS2 saves are converted to an Xbox profile. <save> is one of
+
+    .psu                  EMS / uLaunchELF export
+    .cbs                  CodeBreaker export
+    .max                  Action Replay MAX export
+    .ps2 .mcd .bin        whole memory card image (PCSX2 or raw, with or without ECC)
+    BASLUS-21002          the raw save folder, or the file of that name in it
+
+Original Xbox saves are copied and re-signed for this runtime. <save> is a
+UDATA folder, its 45410054 folder, one save folder in that, or a profile file
+("User 1"). Profiles, settings and replays are all taken.
+
+A .zip of any of these works too.
+
+--json prints one JSON object and nothing else: {"ok": true, "kind": ...,
+"imported": [...], "profile": {...}} or {"ok": false, "code": ..., "error": ...}.
+The exit code is 0, or 1 on a failure.
 
 The Xbox profile ("User N", saves/UDATA/45410054/<folder>/) is
 
@@ -66,10 +84,16 @@ courses unlocked, pro shop items, handicap, records).
 import argparse
 import hashlib
 import hmac
+import io
+import json
 import os
 import secrets
+import shutil
 import struct
 import sys
+import tempfile
+import zipfile
+import zlib
 
 TITLE_ID = '45410054'
 RECORD_SIZE = 0x16728
@@ -77,7 +101,16 @@ HEADER = struct.pack('<II', 8, 0x33333333)
 VERSION = bytes((0x0B, 0x0A, 0x0A, 0x33))
 SIG_KEY = bytes(16)          # this runtime's XboxSignatureKey
 XBOX_FILE_SIZE = len(HEADER) + RECORD_SIZE + len(VERSION) + 4 + 20
-PS2_FOLDERS = ('BASLUS-21002', 'BU_BASLUS-21002')
+PS2_FOLDERS = ('BASLUS-21002', 'BASLUS-21003', 'BU_BASLUS-21002', 'BU_BASLUS-21003')
+MAX_SLOT = 99
+
+
+class SaveError(Exception):
+    """A failure to tell the user about; code is for programs."""
+
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
 
 # (name, Xbox record offset, PS2 record offset, kind). The PS2 build's
 # record is laid out like the Xbox one at the start, 4 bytes shorter from the
@@ -301,6 +334,46 @@ def read_max(data):
     return files
 
 
+# CodeBreaker's fixed RC4 state, as published in mymc's ps2save.py (Ross Ridge,
+# public domain), and the layout it describes.
+CBS_STATE = bytes.fromhex(
+    '5f1f856f31aa3b1821b9ce1c074c9cb481b8ef9859aef926e380a3292d735162'
+    '7c6446f4341af6e1ba3a0d82790a5c1671498eac8c9f351945943f560c91000b'
+    'd7b0dd3966a176521357f3bb4ee5dcf06584b2d6df153c631d8914bdd236feb1'
+    'ca8ba4c69e674737426d6a039270057d962f4090c4f13e3d01f7681ec3fc72b5'
+    '54cfe741e44d835512220978fadea7060823bf0fccc19761c54ae6a011c2ea74'
+    '0287d5d19db77e386053958d2577105e9b7fd86edaa22e204fcd8fcbbe5ae0ed'
+    '2c9ad4e2afd0a9e8ad7abca8f2eeebf5a69928246c2b755df8d38617fbc07bb3'
+    '58dbc74bff0450e98869c92aabfd5b1b8ad9ec27440e33c86b933248b63043a5')
+
+
+def cbs_crypt(data):
+    s, out, j = bytearray(CBS_STATE), bytearray(data), 0
+    for n in range(len(out)):
+        i = (n + 1) & 0xFF
+        j = (j + s[i]) & 0xFF
+        s[i], s[j] = s[j], s[i]
+        out[n] ^= s[(s[i] + s[j]) & 0xFF]
+    return bytes(out)
+
+
+def read_cbs(data):
+    if data[:4] != b'CFU\0' or len(data) < 92:
+        raise ValueError('not a CodeBreaker .cbs')
+    hlen, size = struct.unpack_from('<II', data, 8)
+    try:
+        body = zlib.decompressobj().decompress(cbs_crypt(data[hlen:]), size)
+    except zlib.error as e:
+        raise ValueError(f'damaged .cbs ({e})')
+    files, off = {}, 0
+    while off + 64 <= len(body):
+        n = struct.unpack_from('<I', body, off + 16)[0]
+        name = body[off + 32:off + 64].split(b'\0')[0].decode('latin1')
+        files[name] = body[off + 64:off + 64 + n]
+        off += 64 + n
+    return files
+
+
 class Ps2Card:
     """A whole PS2 memory card image (.ps2 / .mcd / .bin, PCSX2 or a raw dump),
     with or without the 16-byte ECC spare area after each 512-byte page."""
@@ -376,8 +449,7 @@ def read_ps2(path):
     if data[:12] == b'Ps2PowerSave' or ext == '.max':
         return read_max(data)
     if data[:4] == b'CFU\0' or ext == '.cbs':
-        raise ValueError('.cbs (CodeBreaker) exports are encrypted with a key this tool does not '
-                         'carry; convert the save to .psu (mymc, PS2 Save Builder) and import that')
+        return read_cbs(data)
     if ext == '.psu':
         return read_psu(data)
     if data.startswith(Ps2Card.MAGIC):
@@ -425,6 +497,15 @@ def field(rec, off, kind):
     if kind == 'u64':
         return '0x%016X' % struct.unpack_from('<Q', rec, off)[0]
     return repr(rec[off:off + 11].split(b'\0')[0].decode('latin1'))
+
+
+def fields(rec):
+    """The decoded fields of an Xbox record, for --json and the window."""
+    out = {}
+    for name, off, _, kind in FIELDS:
+        v = field(rec, off, kind)
+        out[name.replace(' ', '_')] = v.strip("'") if kind == 'name' else v
+    return out
 
 
 def dump_fields(rec, ps2=False, indent='    '):
@@ -498,6 +579,18 @@ def xbox_file(rec):
 
 # --- Xbox save folders ----------------------------------------------------------------
 
+def meta_name(folder):
+    """The save's name from its SaveMeta.xbx ("User 1", "Replay 2"), or None."""
+    try:
+        raw = open(os.path.join(folder, 'SaveMeta.xbx'), 'rb').read()
+    except OSError:
+        return None
+    for line in raw.decode('utf-16', 'replace').splitlines():
+        if line.startswith('Name='):
+            return line[5:]
+    return None
+
+
 def save_meta(name):
     return b'\xff\xfe' + f'Name={name}\r\n'.encode('utf-16-le')
 
@@ -505,10 +598,8 @@ def save_meta(name):
 def find_save_dir(title_dir, name):
     if not os.path.isdir(title_dir):
         return None
-    want = save_meta(name)
     for d in sorted(os.listdir(title_dir)):
-        meta = os.path.join(title_dir, d, 'SaveMeta.xbx')
-        if os.path.isfile(meta) and open(meta, 'rb').read() == want:
+        if meta_name(os.path.join(title_dir, d)) == name:
             return os.path.join(title_dir, d)
     return None
 
@@ -526,6 +617,17 @@ def inspect(path):
         dump_fields(data[8:8 + RECORD_SIZE])
         dump_unlocks(data[8:8 + RECORD_SIZE])
         return 0
+    if data is None:
+        found = find_xbox_saves(path)
+        for folder, name, files in found:
+            print(f'Xbox save "{name}" in {folder}')
+            for n, b in files.items():
+                print(f'  {n:<20} {len(b):7d} bytes, checksum valid, signature '
+                      f'{"valid" if sign(b[:-20]) == b[-20:] else "from another console (re-signed on import)"}')
+                if len(b) == XBOX_FILE_SIZE and b[:8] == HEADER:
+                    dump_fields(b[8:8 + RECORD_SIZE], False, '      ')
+        if found:
+            return 0
     files = read_ps2(path)
     print(f'PS2 save: {len(files)} file(s)')
     for n, b in files.items():
@@ -545,59 +647,327 @@ def inspect(path):
     return 0
 
 
-def main():
-    ap = argparse.ArgumentParser(description='Import a PS2 TW2005 profile as an Xbox save (see the module help).')
-    ap.add_argument('save', help='.psu / .max / raw BASLUS-21002 folder or USER file (or an Xbox "User N" with --inspect)')
-    ap.add_argument('--inspect', action='store_true', help='list what was found and the decoded fields; write nothing')
-    ap.add_argument('--slot', type=int, default=1, help='Xbox profile slot, "User N" (default 1)')
-    ap.add_argument('--user', help='PS2 file holding the profile (default: the first with a record)')
-    ap.add_argument('--record-offset', type=lambda s: int(s, 0), help='record offset in that file')
-    ap.add_argument('--saves', default='saves', help='runtime save folder (default ./saves)')
-    ap.add_argument('--force', action='store_true', help='replace an existing "User N" (the old file moves to <saves>/import_backup/)')
-    a = ap.parse_args()
+# --- importing ------------------------------------------------------------------------
 
+def is_title_file(data):
+    """Every file this title saves ends in its own checksum and a signature."""
+    return len(data) > 24 and struct.unpack_from('<I', data, len(data) - 24)[0] == title_crc(data[:-24])
+
+
+def find_xbox_saves(root):
+    """[(folder, name, {file: bytes})] of this title's saves under root. The
+    files' checksum says they are the title's, whatever the folders are called."""
+    out = []
+    for d, subs, names in os.walk(root):
+        subs.sort()
+        name = meta_name(d)
+        if name is None:
+            continue
+        files = {}
+        for n in sorted(names):
+            if not n.lower().endswith('.xbx'):
+                data = open(os.path.join(d, n), 'rb').read()
+                if is_title_file(data):
+                    files[n] = data
+        if files:
+            out.append((d, name, files))
+    return out
+
+
+def resign(data):
+    return data[:-20] + sign(data[:-20])
+
+
+def free_slot(title_dir):
+    for n in range(1, MAX_SLOT + 1):
+        if not find_save_dir(title_dir, f'User {n}'):
+            return n
+    raise SaveError('full', 'every profile slot is taken')
+
+
+def same_profile(title_dir, data):
+    """The slot that already holds exactly this profile, or None."""
+    for n in range(1, MAX_SLOT + 1):
+        d = find_save_dir(title_dir, f'User {n}')
+        path = os.path.join(d, f'User {n}') if d else ''
+        if os.path.isfile(path) and open(path, 'rb').read() == data:
+            return n
+    return None
+
+
+def set_aside(saves, folder):
+    """Move a save folder that is being replaced to <saves>/import_backup/."""
+    base = os.path.join(saves, 'import_backup', os.path.basename(folder))
+    dst, n = base, 1
+    while os.path.exists(dst):
+        n += 1
+        dst = f'{base}.{n}'
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.move(folder, dst)
+    return dst
+
+
+def write_save(saves, name, files, extra, force):
+    """Write one save folder; files' names follow the save's. -> result entry."""
+    title_dir = os.path.join(saves, 'UDATA', TITLE_ID)
+    old, backup = find_save_dir(title_dir, name), None
+    if old:
+        if all(os.path.isfile(os.path.join(old, n)) and open(os.path.join(old, n), 'rb').read() == b
+               for n, b in files.items()):
+            return {'name': name, 'folder': old, 'unchanged': True}
+        if not force:
+            raise SaveError('exists', f'{name} already exists in {title_dir}; '
+                                      'use --force to replace it (it is backed up first) or --slot for another profile')
+        backup = set_aside(saves, old)
+    folder = old or os.path.join(title_dir, secrets.token_hex(6).upper())
+    os.makedirs(folder)
+    for n, b in {'SaveMeta.xbx': save_meta(name), **extra, **files}.items():
+        with open(os.path.join(folder, n), 'wb') as f:
+            f.write(b)
+    r = {'name': name, 'folder': folder}
+    if backup:
+        r['backup'] = backup
+    return r
+
+
+def import_profile(data, saves, slot, force):
+    title_dir = os.path.join(saves, 'UDATA', TITLE_ID)
+    if slot is None:
+        slot = same_profile(title_dir, data) or free_slot(title_dir)
+    name = f'User {slot}'
+    return write_save(saves, name, {name: data}, {}, force)
+
+
+def import_xbox(found, saves, slot, force):
+    title_dir = os.path.join(saves, 'UDATA', TITLE_ID)
+    profiles = [x for x in found if x[1].startswith('User ')]
+    if slot is not None and len(profiles) != 1:
+        raise SaveError('slot', f'--slot needs a save with one profile; this has {len(profiles)}')
+    plan = []
+    for folder, name, files in found:
+        if slot is not None and name.startswith('User '):
+            files = {f'User {slot}' if n == name else n: b for n, b in files.items()}
+            name = f'User {slot}'
+        extra = {}
+        for n in ('SaveImage.xbx',):
+            p = os.path.join(folder, n)
+            if os.path.isfile(p):
+                extra[n] = open(p, 'rb').read()
+        plan.append((name, {n: resign(b) for n, b in files.items()}, extra))
+    if not force:   # all of them or none
+        taken = []
+        for name, files, _ in plan:
+            d = find_save_dir(title_dir, name)
+            if d and any(not os.path.isfile(os.path.join(d, n)) or open(os.path.join(d, n), 'rb').read() != b
+                         for n, b in files.items()):
+                taken.append(name)
+        if taken:
+            raise SaveError('exists', f'already in {title_dir}: {", ".join(taken)}; '
+                                      'use --force to replace (the old ones are backed up first)')
+    return [write_save(saves, name, files, extra, force) for name, files, extra in plan]
+
+
+def run_import(path, saves, slot=None, force=False, user=None, record_offset=None):
+    """Import any supported save. -> the result --json prints; raises SaveError."""
+    if not os.path.exists(path):
+        raise SaveError('missing', f'{path} does not exist')
+    if slot is not None and not 1 <= slot <= MAX_SLOT:
+        raise SaveError('slot', f'slot must be 1 to {MAX_SLOT}')
     try:
-        if a.inspect:
-            return inspect(a.save)
-        files = read_ps2(a.save)
-    except (OSError, ValueError) as e:
-        sys.exit(f'{a.save}: {e}')
+        if os.path.isfile(path) and zipfile.is_zipfile(path):
+            return import_zip(path, saves, slot, force, user, record_offset)
+        if os.path.isdir(path):
+            found = find_xbox_saves(path)
+            if found:
+                done = import_xbox(found, saves, slot, force)
+                recs = [b for _, _, files in found for b in files.values()
+                        if len(b) == XBOX_FILE_SIZE and b[:8] == HEADER]
+                return {'ok': True, 'kind': 'xbox', 'source': path, 'imported': done,
+                        'profile': fields(recs[0][8:8 + RECORD_SIZE]) if recs else None}
+        else:
+            data = open(path, 'rb').read()
+            if len(data) == XBOX_FILE_SIZE and data[:8] == HEADER:
+                if not is_title_file(data):
+                    raise SaveError('damaged', f'{path}: the profile\'s checksum is wrong (damaged file)')
+                return {'ok': True, 'kind': 'xbox', 'source': path,
+                        'imported': [import_profile(resign(data), saves, slot, force)],
+                        'profile': fields(data[8:8 + RECORD_SIZE])}
+        rec = ps2_record(path, user, record_offset)
+        return {'ok': True, 'kind': 'ps2', 'source': path,
+                'imported': [import_profile(xbox_file(rec), saves, slot, force)], 'profile': fields(rec)}
+    except (OSError, ValueError, struct.error, IndexError) as e:
+        raise SaveError('unreadable', f'{path}: {e}')
 
-    pick, off = None, a.record_offset
+
+def import_zip(path, saves, slot, force, user, record_offset):
+    """The save inside a .zip: the folder as a whole, else each file in it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        with zipfile.ZipFile(path) as z:
+            if sum(i.file_size for i in z.infolist()) > 256 << 20:
+                raise SaveError('unreadable', f'{path}: too large to be a save')
+            z.extractall(tmp)   # drops absolute paths and ".." itself
+        spots = [tmp] + [os.path.join(d, n) for d, subs, names in os.walk(tmp)
+                         for n in sorted(subs) + sorted(names) if not n.lower().endswith('.zip')]
+        for spot in spots:
+            try:
+                r = run_import(spot, saves, slot, force, user, record_offset)
+            except SaveError as e:
+                if e.code in ('unreadable', 'no-profile', 'missing', 'damaged'):
+                    continue
+                raise
+            r['source'] = path
+            return r
+    raise SaveError('no-profile', f'{path}: no Tiger Woods PGA TOUR 2005 save in this .zip')
+
+
+def ps2_record(path, user=None, off=None):
+    files = read_ps2(path)
     for n, b in files.items():
-        if a.user and n != a.user:
+        if user and n != user:
             continue
         hits = [off] if off is not None else find_record(b)
         if hits and plausible_record(b, hits[0]):
-            pick, off = n, hits[0]
-            break
-    if pick is None:
-        sys.exit('no profile record found; run with --inspect, then pass --user / --record-offset')
-    name = f'User {a.slot}'
-    title_dir = os.path.join(a.saves, 'UDATA', TITLE_ID)
+            return ps2_to_xbox(b[hits[0]:])
+    raise SaveError('no-profile', f'{path}: no Tiger Woods PGA TOUR 2005 profile found in it')
+
+
+def default_saves():
+    """Where the game keeps its saves: what a launcher's setup left beside this
+    script, else ./saves, else the saves folder next to scripts/."""
+    here = os.path.dirname(os.path.abspath(__file__))
     try:
-        rec = ps2_to_xbox(files[pick][off:])
-    except ValueError as e:
-        sys.exit(f'{pick} @ {off:#x}: {e}')
-    folder = find_save_dir(title_dir, name)
-    target = os.path.join(folder, name) if folder else None
-    if target and os.path.exists(target):
-        if not a.force:
-            sys.exit(f'{target} exists; pass --force to replace it (or --slot for another profile)')
-        backup = os.path.join(a.saves, 'import_backup', os.path.basename(folder), name)
-        os.makedirs(os.path.dirname(backup), exist_ok=True)
-        os.replace(target, backup)
-        print(f'previous {name} kept as {backup}')
-    if not folder:
-        folder = os.path.join(title_dir, secrets.token_hex(6).upper())
-        os.makedirs(folder)
-        with open(os.path.join(folder, 'SaveMeta.xbx'), 'wb') as f:
-            f.write(save_meta(name))
-        target = os.path.join(folder, name)
-    with open(target, 'wb') as f:
-        f.write(xbox_file(bytes(rec)))
-    print(f'{pick} @ {off:#x} -> {target}')
-    dump_fields(rec)
+        told = open(os.path.join(here, 'saves_dir.txt'), encoding='utf-8-sig').read().strip()
+        if told:
+            return told
+    except OSError:
+        pass
+    if os.path.isdir('saves'):
+        return os.path.abspath('saves')
+    return os.path.join(os.path.dirname(here), 'saves')
+
+
+def summary(r):
+    lines = []
+    for i in r['imported']:
+        lines.append(f'{i["name"]}: ' + ('already imported, nothing changed' if i.get('unchanged') else i['folder']))
+        if i.get('backup'):
+            lines.append(f'  the {i["name"]} that was there is now in {i["backup"]}')
+    p = r.get('profile')
+    if p:
+        lines.append(f'Golfer {p["name"]}, ${p["money"]:,} to spend, ${p["earnings"]:,} earned, {p["legend_coins"]} legend coins')
+    return '\n'.join(lines)
+
+
+# --- the window ------------------------------------------------------------------------
+
+def gui(saves, pick_now):
+    try:
+        import tkinter as tk
+        from tkinter import filedialog, messagebox, ttk
+        root = tk.Tk()
+    except Exception as e:   # no tkinter, or no display
+        sys.exit(f'No window can be shown ({e}).\nOn Linux install python3-tk, or give the save on the command line:\n'
+                 f'    python {sys.argv[0]} <save> [--saves <folder>]')
+    root.title('Import a PS2 or Xbox save - Tiger Woods PGA TOUR 2005')
+    root.resizable(False, False)
+    src, dst, slot = tk.StringVar(), tk.StringVar(value=saves), tk.StringVar(value='Automatic')
+    note = tk.StringVar(value='Close the game first. Pick a save file, or a save folder.')
+    f = ttk.Frame(root, padding=14)
+    f.grid()
+
+    def pick_file():
+        p = filedialog.askopenfilename(parent=root, title='Pick your PS2 or Xbox save', filetypes=[
+            ('Saves', '*.psu *.cbs *.max *.ps2 *.mcd *.bin *.zip BASLUS-* User*'), ('All files', '*')])
+        if p:
+            src.set(p)
+
+    def pick_folder():
+        p = filedialog.askdirectory(parent=root, title='Pick the UDATA, 45410054 or BASLUS-21002 folder')
+        if p:
+            src.set(p)
+
+    def pick_saves():
+        p = filedialog.askdirectory(parent=root, title="Pick the game's saves folder", initialdir=dst.get())
+        if p:
+            dst.set(p)
+
+    def go(force=False):
+        if not src.get():
+            note.set('Pick a save first.')
+            return
+        n = None if slot.get() == 'Automatic' else int(slot.get().split()[1])
+        try:
+            r = run_import(src.get(), dst.get(), n, force)
+        except SaveError as e:
+            if e.code == 'exists' and not force:
+                if messagebox.askyesno('Replace?', f'{e}\n\nReplace it? The old one is kept in import_backup.', parent=root):
+                    go(True)
+                return
+            note.set(str(e))
+            messagebox.showerror('Not imported', str(e), parent=root)
+            return
+        note.set(summary(r))
+        messagebox.showinfo('Imported', summary(r) + '\n\nStart the game and choose the profile on User Select.', parent=root)
+
+    rows = (('Save', src, (('File...', pick_file), ('Folder...', pick_folder))),
+            ("Game's saves", dst, (('Change...', pick_saves),)))
+    for y, (label, var, buttons) in enumerate(rows):
+        ttk.Label(f, text=label).grid(row=y, column=0, sticky='w', pady=3)
+        ttk.Entry(f, textvariable=var, width=58).grid(row=y, column=1, padx=8)
+        for x, (text, cmd) in enumerate(buttons):
+            ttk.Button(f, text=text, command=cmd).grid(row=y, column=2 + x, padx=2)
+    ttk.Label(f, text='Profile slot').grid(row=2, column=0, sticky='w', pady=3)
+    ttk.Combobox(f, textvariable=slot, state='readonly', width=14,
+                 values=['Automatic'] + [f'User {n}' for n in range(1, 9)]).grid(row=2, column=1, sticky='w', padx=8)
+    ttk.Label(f, textvariable=note, wraplength=560, justify='left').grid(row=3, column=0, columnspan=4, sticky='w', pady=10)
+    ttk.Button(f, text='Import', command=go).grid(row=4, column=2, columnspan=2, sticky='e')
+    if pick_now:
+        root.after(100, pick_file)
+    root.mainloop()
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description='Import a PS2 or Original Xbox Tiger Woods PGA TOUR 2005 save. '
+                                             'With no arguments, pick the save in a window.')
+    ap.add_argument('save', nargs='?', help='.psu / .cbs / .max / memory card image / BASLUS-21002 folder / '
+                                            'Xbox UDATA or 45410054 folder / "User N" file / .zip of one')
+    ap.add_argument('--gui', action='store_true', help='open the window')
+    ap.add_argument('--json', action='store_true', help='print the result as one JSON object')
+    ap.add_argument('--inspect', action='store_true', help='list what was found and the decoded fields; write nothing')
+    ap.add_argument('--slot', type=int, help='Xbox profile slot, "User N" (default: the first free one)')
+    ap.add_argument('--user', help='PS2 file holding the profile (default: the first with a record)')
+    ap.add_argument('--record-offset', type=lambda s: int(s, 0), help='record offset in that file')
+    ap.add_argument('--saves', help="the game's saves folder (default ./saves, or next to scripts/)")
+    ap.add_argument('--force', action='store_true', help='replace an existing save (the old one moves to <saves>/import_backup/)')
+    a = ap.parse_args()
+    saves = a.saves or default_saves()
+
+    if a.gui or (not a.save and not a.json and not a.inspect):
+        return gui(saves, not a.gui)
+    try:
+        if not a.save:
+            raise SaveError('usage', 'no save given')
+        if a.inspect:
+            out, real = io.StringIO(), sys.stdout
+            if a.json:
+                sys.stdout = out
+            try:
+                inspect(a.save)
+            except (OSError, ValueError, struct.error, IndexError) as e:
+                raise SaveError('unreadable', f'{a.save}: {e}')
+            finally:
+                sys.stdout = real
+            if a.json:
+                print(json.dumps({'ok': True, 'kind': 'inspect', 'source': a.save, 'text': out.getvalue()}))
+            return 0
+        r = run_import(a.save, saves, a.slot, a.force, a.user, a.record_offset)
+    except SaveError as e:
+        if a.json:
+            print(json.dumps({'ok': False, 'code': e.code, 'error': str(e)}))
+            return 1
+        sys.exit(str(e))
+    print(json.dumps(r) if a.json else summary(r))
     return 0
 
 

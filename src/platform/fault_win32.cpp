@@ -185,10 +185,13 @@ LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep) {
 void tw_async_log_start() {
     const char *e = std::getenv("TW05_SYNC_LOG");
     if (e && *e && *e != '0') return;
+    // Started from Explorer there is no stream (-2: no console): a log file,
+    // for problem reports.
+    if (_fileno(stderr) < 0 && std::freopen("tw2005.log", "w", stderr)) std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::fflush(stdout);
     std::fflush(stderr);
-    log_relay_fd(1, g_relay[0]);
-    log_relay_fd(2, g_relay[1]);
+    if (_fileno(stdout) >= 0) log_relay_fd(_fileno(stdout), g_relay[0]);
+    if (_fileno(stderr) >= 0) log_relay_fd(_fileno(stderr), g_relay[1]);
 }
 
 // Waits (up to a second) until the relays have been idle for 60 ms, i.e.

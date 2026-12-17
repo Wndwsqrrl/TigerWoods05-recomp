@@ -1,0 +1,180 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Tiger Woods PGA TOUR 2005",
+  "repo": "Wndwsqrrl/TigerWoods05-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Original Xbox disc of Tiger Woods PGA TOUR 2005 (USA): an .iso, or its extracted folder with default.xbe.",
+      "formats": [{ "type": "file", "extensions": ["iso"] }, { "type": "folder" }],
+      "check": { "file": "default.xbe", "xdvdfs": "default.xbe" },
+      "extract": "xdvdfs",
+      "into": "game_data",
+      "contains": ["default.xbe"]
+    },
+    {
+      "id": "save",
+      "label": "A PS2 or Xbox save to import",
+      "help": "A .psu, .cbs, .max, memory card image, Xbox \"User 1\" file or a .zip of one. Needs Python 3. You can also do this later with Import PS2 / Xbox Save.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "file" }, { "type": "folder" }]
+    }
+  ],
+  "prepare": {
+    "program": ["scripts/import_save.cmd", "scripts/import_save.sh"],
+    "args": ["--setup", "{data}/saves", "{input:save}"],
+    "label": "Your saves",
+    "done": ["{install}/scripts/saves_dir.txt"]
+  },
+  "start": {
+    "program": ["tw2005.exe", "tw2005"],
+    "args": ["{install}/game_data", "{data}/saves"],
+    "env": {
+      "TW05_SETTINGS_FILE": "{data}/tw2005.env",
+      "TW05_SHADER_CACHE": "{data}/shadercache",
+      "TW05_MODS_DIR": "{data}/mods",
+      "TW05_ASSETS_DIR": "{data}/assets"
+    }
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/tw2005.env" }]
+    }
+  ],
+  "settings": [
+    {
+      "id": "resolution", "label": "Resolution", "group": "Picture",
+      "help": "The size the game is drawn at. Low-end PC: 480p. High-end PC: 1440p.",
+      "defaults": { "RECOMP_RES_SCALE": "1080p" },
+      "choices": [
+        { "label": "480p (original)", "set": { "RECOMP_RES_SCALE": "native" } },
+        { "label": "720p", "set": { "RECOMP_RES_SCALE": "720p" } },
+        { "label": "1080p", "set": { "RECOMP_RES_SCALE": "1080p" } },
+        { "label": "1440p", "set": { "RECOMP_RES_SCALE": "1440p" } },
+        { "label": "4K", "set": { "RECOMP_RES_SCALE": "4k" } }
+      ]
+    },
+    {
+      "id": "window", "label": "Window", "group": "Picture",
+      "help": "F11 switches while playing.",
+      "defaults": { "RECOMP_FULLSCREEN": "0" },
+      "choices": [
+        { "label": "Windowed", "set": { "RECOMP_FULLSCREEN": "0" } },
+        { "label": "Borderless", "set": { "RECOMP_FULLSCREEN": "1" } },
+        { "label": "Fullscreen", "set": { "RECOMP_FULLSCREEN": "exclusive" } }
+      ]
+    },
+    {
+      "id": "aspect", "label": "Aspect ratio", "group": "Picture",
+      "defaults": { "RECOMP_WIDESCREEN": "1" },
+      "choices": [
+        { "label": "16:9", "set": { "RECOMP_WIDESCREEN": "1" } },
+        { "label": "4:3", "set": { "RECOMP_WIDESCREEN": "0" } }
+      ]
+    },
+    {
+      "id": "aniso", "label": "Anisotropic filter", "group": "Picture",
+      "help": "Keeps fairways and greens sharp into the distance.",
+      "defaults": { "RECOMP_AF": "16" },
+      "choices": [
+        { "label": "Off", "set": { "RECOMP_AF": "1" } },
+        { "label": "2x", "set": { "RECOMP_AF": "2" } },
+        { "label": "4x", "set": { "RECOMP_AF": "4" } },
+        { "label": "8x", "set": { "RECOMP_AF": "8" } },
+        { "label": "16x", "set": { "RECOMP_AF": "16" } }
+      ]
+    },
+    {
+      "id": "upscaler", "label": "2D upscaler", "group": "Picture",
+      "help": "Smooths menu art and lettering.",
+      "defaults": { "RECOMP_UI_UPSCALE": "4" },
+      "choices": [
+        { "label": "4x smooth", "set": { "RECOMP_UI_UPSCALE": "4" } },
+        { "label": "Off", "set": { "RECOMP_UI_UPSCALE": "0" } }
+      ]
+    },
+    {
+      "id": "pacing", "label": "Frame pacing", "group": "Picture", "advanced": true,
+      "defaults": { "RECOMP_FLIP_PACING": "1", "RECOMP_VSYNC": "0" },
+      "choices": [
+        { "label": "60 FPS", "set": { "RECOMP_FLIP_PACING": "1", "RECOMP_VSYNC": "0" } },
+        { "label": "Your screen's V-Sync", "set": { "RECOMP_FLIP_PACING": "1", "RECOMP_VSYNC": "1" } },
+        { "label": "Uncapped", "set": { "RECOMP_FLIP_PACING": "0", "RECOMP_VSYNC": "0" } }
+      ]
+    },
+    {
+      "id": "fps", "label": "FPS in the title bar", "group": "Picture", "advanced": true,
+      "defaults": { "TW05_FPS": "1" },
+      "choices": [
+        { "label": "On", "set": { "TW05_FPS": "1" } },
+        { "label": "Off", "set": { "TW05_FPS": "0" } }
+      ]
+    },
+    {
+      "id": "prompts", "label": "Button prompts", "group": "Controls",
+      "help": "Auto follows player 1's controller. PlayStation pictures need the prompt pack made from your own PS2 disc (see README.md).",
+      "defaults": { "RECOMP_BUTTON_PROMPTS": "auto" },
+      "choices": [
+        { "label": "Auto", "set": { "RECOMP_BUTTON_PROMPTS": "auto" } },
+        { "label": "Xbox", "set": { "RECOMP_BUTTON_PROMPTS": "xbox" } },
+        { "label": "PlayStation", "set": { "RECOMP_BUTTON_PROMPTS": "ps" } }
+      ]
+    },
+    {
+      "id": "spin", "label": "Spin and boost buttons", "group": "Controls",
+      "defaults": { "TW05_SPIN_LAYOUT": "auto" },
+      "choices": [
+        { "label": "As the prompts", "set": { "TW05_SPIN_LAYOUT": "auto" } },
+        { "label": "PS2 (L1 spin)", "set": { "TW05_SPIN_LAYOUT": "ps2" } },
+        { "label": "Xbox (R1 spin)", "set": { "TW05_SPIN_LAYOUT": "xbox" } }
+      ]
+    },
+    {
+      "id": "deadzone", "label": "Stick deadzone", "group": "Controls",
+      "defaults": { "TW05_STICK_DEADZONE": "0.08" },
+      "choices": [
+        { "label": "None", "set": { "TW05_STICK_DEADZONE": "0" } },
+        { "label": "5%", "set": { "TW05_STICK_DEADZONE": "0.05" } },
+        { "label": "8%", "set": { "TW05_STICK_DEADZONE": "0.08" } },
+        { "label": "12%", "set": { "TW05_STICK_DEADZONE": "0.12" } },
+        { "label": "16%", "set": { "TW05_STICK_DEADZONE": "0.16" } },
+        { "label": "20%", "set": { "TW05_STICK_DEADZONE": "0.20" } }
+      ]
+    },
+    {
+      "id": "intro", "label": "Skip intro movies", "group": "Game",
+      "defaults": { "TW05_SKIP_INTRO": "0" },
+      "choices": [
+        { "label": "Off", "set": { "TW05_SKIP_INTRO": "0" } },
+        { "label": "On", "set": { "TW05_SKIP_INTRO": "1" } }
+      ]
+    },
+    {
+      "id": "mods", "label": "Mods", "group": "Game",
+      "defaults": { "TW05_MODS": "1" },
+      "choices": [
+        { "label": "On", "set": { "TW05_MODS": "1" } },
+        { "label": "Off", "set": { "TW05_MODS": "0" } }
+      ]
+    }
+  ],
+  "saves": ["{data}/saves/UDATA", "{data}/tw2005.env"],
+  "folders": {
+    "saves": [{ "path": "{data}/saves" }],
+    "mods": [{ "path": "{data}/mods" }],
+    "import": [{ "path": "{install}/scripts" }]
+  },
+  "actions": [
+    { "id": "import-save", "label": "Import PS2 / Xbox Save", "help": "Opens the folder with import_save: run it (import_save.cmd on Windows, import_save.sh on Linux) and pick your save. Close the game first.", "open": "import" },
+    { "id": "saves", "label": "Saves", "help": "Your profiles, settings and replays.", "open": "saves" },
+    { "id": "mods", "label": "Open Mods Folder", "help": "Replacement game files and textures.", "open": "mods" }
+  ],
+  "system": {
+    "windows": { "version": "10", "graphics": { "opengl": "3.3" } },
+    "linux": { "glibc": "2.38", "graphics": { "opengl": "3.3" } }
+  }
+}

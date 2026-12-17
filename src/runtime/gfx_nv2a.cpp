@@ -61,6 +61,8 @@ void recomp_exit_hook_run(const char *why);
 int xbox_PvideoHostOverlay(uint32_t *dst, unsigned w, unsigned h);
 }
 
+void tw_async_log_drain();   // src/platform
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -2576,6 +2578,16 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         if (!(ov > 0.5f * std::min(h, rh) && x0 >= r.x1 - 0.5f * lh && x0 <= r.x1 + 1.5f * h &&
               (tex == r.tex || w <= 4.0f * h)))
             return false;
+        // A box is neither a button icon nor followed by one (28 px tall at
+        // most, about twice the letters): the elevation bubble passing the
+        // HUD's top row went left with it, away from its own text.
+        if (tex != r.tex && (rh > 28.0f || h > 2.2f * rh)) return false;
+        // Nor does what lies in a panel drawn since belong to the line.
+        for (size_t j = static_cast<size_t>(i) + 1; j < s.ws_cur.size(); ++j) {
+            const State::WsElem &q = s.ws_cur[j];
+            if (q.tex != tex && q.x1 - q.x0 >= 2.0f * w && x0 >= q.x0 && x1 <= q.x1 && y0 >= q.y0 && y1 <= q.y1)
+                return false;
+        }
         r.x1 = std::max(r.x1, x1);
         r.y0 = std::min(r.y0, y0);
         r.y1 = std::max(r.y1, y1);
@@ -2610,8 +2622,10 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
                 const float pw = p.x1 - p.x0, ph = p.y1 - p.y0;
                 // Not a run of the same texture: a string's shadow and the
                 // string itself would hold each other frame to frame and
-                // keep whatever anchor they once had.
-                if (pw < 2.0f * w || pw < 24.0f || p.mode < 0 || p.tex == tex) continue;
+                // keep whatever anchor they once had. A panel of this frame
+                // may: the scorecard's tab has its body's texture.
+                if (pw < 2.0f * w || pw < 24.0f || p.mode < 0) continue;
+                if (p.tex == tex && (&v != &s.ws_cur || ph <= 28.0f)) continue;
                 const bool inside = mx >= p.x0 && mx <= p.x1 && my >= p.y0 && my <= p.y1;
                 const bool on_edge = std::min(x1, p.x1) - std::max(x0, p.x0) >= 0.25f * w &&
                                      ((y1 >= p.y0 - 12.0f && y1 <= p.y0 + 0.5f * ph) ||
@@ -2633,7 +2647,19 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
                     best = &q;
             return best;
         };
+        // A panel's rounded corner beside its bottom strip: the same rows,
+        // edge to edge. The body that would hold it is drawn after both (the
+        // scenario scorecard's lower left corner went to the window's edge).
+        auto beside = [&](const std::vector<State::WsElem> &v) {
+            const State::WsElem *best = nullptr;
+            for (const auto &q : v)
+                if (q.mode >= 0 && q.mode <= 2 && !same(q) && w >= 16.0f && h >= 16.0f && std::fabs(y0 - q.y0) < 1.0f &&
+                    std::fabs(y1 - q.y1) < 1.0f && (std::fabs(x1 - q.x0) < 1.0f || std::fabs(x0 - q.x1) < 1.0f))
+                    best = &q;
+            return best;
+        };
         const State::WsElem *p = stacked(s.ws_cur);
+        if (!p) p = beside(s.ws_cur);
         if (!p) p = holder(s.ws_cur, s.ws_cur.size());
         if (!p) p = holder(s.ws_prev, s.ws_prev.size());
         if (footer_row && fx0 > el + 0.25f * (er - el) && x1 - x0 < 0.5f * (er - el)) {
@@ -3374,8 +3400,7 @@ void host_window_main() {
             std::fprintf(stderr, "[GFX] window closed: exiting\n");
             tw_settings_save();
             recomp_exit_hook_run("window");
-            std::fflush(stdout);
-            std::fflush(stderr);
+            tw_async_log_drain();   // _Exit would lose the line above
             std::_Exit(0);
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             xbox_InputKeysClear();

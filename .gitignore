@@ -19,6 +19,7 @@ tw2005.env.tmp
 build/
 build-*/
 out/
+dist/
 cmake-build-*/
 *.log
 shadercache/
@@ -66,3 +67,6 @@ __pycache__/
 # Texture dumps and extracted prompt packs (copyrighted art)
 texdump/
 assets/prompts_*/
+
+# Written by scripts/import_save (where a launcher keeps the saves)
+scripts/saves_dir.txt

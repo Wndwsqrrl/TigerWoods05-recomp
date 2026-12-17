@@ -27,8 +27,8 @@
 
 #include "runtime/settings.h"
 
-#if defined(__ANDROID__)
 #include <SDL3/SDL.h>
+#if defined(__ANDROID__)
 #include <SDL3/SDL_main.h>
 #include <pthread.h>
 #endif
@@ -80,6 +80,7 @@ extern "C" thread_local uint32_t g_esp;
 // src/platform: MMIO fault routing and crash reports.
 void tw_install_fault_handler();
 void tw_async_log_start();   // stdout/stderr through a relay thread
+void tw_async_log_drain();
 
 namespace fs = std::filesystem;
 
@@ -193,6 +194,40 @@ void apply_title_defaults() {
     }
 }
 
+#if !defined(__ANDROID__)
+// Started from elsewhere (a shortcut, a launcher, another shell directory)
+// with no game folder here: work from the executable's own.
+void enter_game_root(int argc) {
+    std::error_code ec;
+    if (argc > 1 || fs::exists("game_data/default.xbe", ec)) return;
+    const char *base = SDL_GetBasePath();
+    if (base && fs::exists(fs::path(base) / "game_data" / "default.xbe", ec)) fs::current_path(base, ec);
+}
+#endif
+
+void say_no_game(const fs::path &xbe) {
+    std::fprintf(stderr, "[BOOT] cannot read %s\n", xbe.string().c_str());
+    if (env_on("RECOMP_HEADLESS")) return;
+    const std::string msg = "The game's files were not found:\n\n" + xbe.string() +
+                            "\n\nExtract your own Original Xbox disc of Tiger Woods PGA TOUR 2005 into the "
+                            "game_data folder, so that default.xbe is directly inside it. README.md has the steps.";
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tiger Woods PGA TOUR 2005", msg.c_str(), nullptr);
+}
+
+// The code in this executable was made from one default.xbe (North American
+// disc). Another release's addresses differ, and it crashes: say so first.
+void check_xbe(const std::vector<char> &xbe) {
+    uint64_t h = 0xCBF29CE484222325ull;   // FNV-1a
+    for (const char c : xbe) h = (h ^ static_cast<uint8_t>(c)) * 0x100000001B3ull;
+    if (h == 0xEDECA0B085890309ull) return;
+    std::fprintf(stderr, "[BOOT] default.xbe is not the North American release's (%016llX, %zu bytes)\n",
+                 static_cast<unsigned long long>(h), xbe.size());
+    if (env_on("RECOMP_HEADLESS")) return;
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Tiger Woods PGA TOUR 2005",
+                             "This default.xbe is not from the North American (NTSC-U) disc this was made for, or it "
+                             "was modified. The game will probably crash.", nullptr);
+}
+
 std::vector<char> read_file(const fs::path &p) {
     std::ifstream f(p, std::ios::binary | std::ios::ate);
     if (!f) return {};
@@ -258,6 +293,7 @@ int main(int argc, char **argv) {
 #if defined(__ANDROID__)
     tw_settings_load_env(true);
 #else
+    enter_game_root(argc);
     tw_settings_load_env(false);
 #endif
     tw_async_log_start();   // TW05_SYNC_LOG=1: write directly
@@ -272,9 +308,11 @@ int main(int argc, char **argv) {
 
     std::vector<char> xbe = read_file(xbe_path);
     if (xbe.empty()) {
-        std::fprintf(stderr, "[BOOT] cannot read %s\n", xbe_path.string().c_str());
+        say_no_game(xbe_path);
+        tw_async_log_drain();
         return 1;
     }
+    check_xbe(xbe);
     std::error_code ec;
     fs::create_directories(save_dir, ec);
 

@@ -465,3 +465,6 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     count less four.
   src/kernel/nv2a_pb_scan.c (MIT): the method survey counts only under
     RECOMP_PB_SCAN, whose report is its one reader.
+  src/kernel/kernel_bridge.c, nv2a_pb_exec.c (MIT): the running log lines
+    (each file read, the kernel call ranking, draw counts, the GPU report)
+    print only under RECOMP_VERBOSE=1.
