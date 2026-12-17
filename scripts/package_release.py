@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Build the release archives.
 
-    python scripts/package_release.py [--only win|linux] [--build] [--out dist]
+    python scripts/package_release.py [--only win|linux|android] [--build] [--out dist]
 
     dist/TigerWoods05-Win64.zip             from build/win/Release/tw2005.exe
     dist/TigerWoods05-Linux-x86_64.tar.gz   from build-linux/tw2005
+    dist/TigerWoods05-Android-arm64.apk     the app gradle built (assembleRelease)
+    dist/SHA256SUMS.txt                     of those that are there
 
-Each holds one folder, TigerWoods05/, with the program, the scripts players
+The first two hold one folder, TigerWoods05/, with the program, the scripts players
 run, the licences, recomplauncher.json and a tw2005.env of the defaults. SDL3
 is linked into the program, so there is no library to add.
 
@@ -17,6 +19,7 @@ WSL when run on Windows).
 """
 
 import argparse
+import hashlib
 import io
 import os
 import re
@@ -191,16 +194,54 @@ def package(target, out_dir):
     print(f'{path}: {os.path.getsize(path) / 1e6:.1f} MB, {len(files)} files')
 
 
+APK = 'android/app/build/outputs/apk/release/app-release.apk'
+
+
+def package_apk(out_dir, compile_first):
+    if compile_first:
+        wrapper = os.path.join(ROOT, 'android', 'gradlew.bat' if os.name == 'nt' else 'gradlew')
+        if subprocess.run([wrapper, '-p', 'android', 'assembleRelease'], cwd=ROOT).returncode:
+            fail('the android build failed')
+    data = read(os.path.join(ROOT, APK))
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        if z.testzip():
+            fail(f'{APK} is damaged')
+        names = z.namelist()
+    if 'lib/arm64-v8a/libmain.so' not in names:
+        fail(f'{APK} has no game program')
+    bad = [n for n in names if re.search(r'(^|/)(game_data|saves|mods)/|\.(iso|xiso|xbe|xbx|viv|big)$', n, re.I)]
+    if bad:
+        fail(f'game files must never be packaged: {", ".join(bad)}')
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, 'TigerWoods05-Android-arm64.apk')
+    with open(path, 'wb') as f:
+        f.write(data)
+    print(f'{path}: {len(data) / 1e6:.1f} MB, {len(names)} files')
+
+
+def sums(out_dir):
+    names = [t['archive'] for t in TARGETS.values()] + ['TigerWoods05-Android-arm64.apk']
+    with open(os.path.join(out_dir, 'SHA256SUMS.txt'), 'w', newline='\n') as f:
+        for n in names:
+            path = os.path.join(out_dir, n)
+            if os.path.exists(path):
+                f.write(f'{hashlib.sha256(read(path)).hexdigest()}  {n}\n')
+
+
 def main():
     ap = argparse.ArgumentParser(description='Build the release archives.')
-    ap.add_argument('--only', choices=sorted(TARGETS), help='one system (default: both)')
+    ap.add_argument('--only', choices=[*sorted(TARGETS), 'android'], help='one system (default: all)')
     ap.add_argument('--build', action='store_true', help='compile first')
     ap.add_argument('--out', default=os.path.join(ROOT, 'dist'))
     a = ap.parse_args()
-    for target in [a.only] if a.only else ['win', 'linux']:
+    for target in [a.only] if a.only else ['win', 'linux', 'android']:
+        if target == 'android':
+            package_apk(a.out, a.build)
+            continue
         if a.build:
             build(target)
         package(target, a.out)
+    sums(a.out)
 
 
 if __name__ == '__main__':
