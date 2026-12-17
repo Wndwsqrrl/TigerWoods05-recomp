@@ -28,6 +28,8 @@
 #include "runtime/settings.h"
 
 #include <SDL3/SDL.h>
+
+#include "runtime/disc_setup.h"
 #if defined(__ANDROID__)
 #include <SDL3/SDL_main.h>
 #include <pthread.h>
@@ -201,26 +203,24 @@ void apply_title_defaults() {
 void enter_game_root(int argc) {
     std::error_code ec;
     if (argc > 1 || fs::exists("game_data/default.xbe", ec)) return;
-    const char *base = SDL_GetBasePath();
-    if (base && fs::exists(fs::path(base) / "game_data" / "default.xbe", ec)) fs::current_path(base, ec);
+    if (const char *base = SDL_GetBasePath()) fs::current_path(base, ec);
+}
+
+// A disc image dropped on the program, or named as its one argument.
+fs::path image_argument(int argc, char **argv) {
+    std::error_code ec;
+    if (argc != 2) return {};
+    for (const fs::path &p : {fs::path(argv[1]), fs::path(reinterpret_cast<const char8_t *>(argv[1]))})
+        if (fs::is_regular_file(p, ec)) return fs::absolute(p, ec);
+    return {};
 }
 #endif
-
-void say_no_game(const fs::path &xbe) {
-    std::fprintf(stderr, "[BOOT] cannot read %s\n", xbe.string().c_str());
-    if (env_on("RECOMP_HEADLESS")) return;
-    const std::string msg = "The game's files were not found:\n\n" + xbe.string() +
-                            "\n\nExtract your own Original Xbox disc of Tiger Woods PGA TOUR 2005 into the "
-                            "game_data folder, so that default.xbe is directly inside it. README.md has the steps.";
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tiger Woods PGA TOUR 2005", msg.c_str(), nullptr);
-}
 
 // The code in this executable was made from one default.xbe (North American
 // disc). Another release's addresses differ, and it crashes: say so first.
 void check_xbe(const std::vector<char> &xbe) {
-    uint64_t h = 0xCBF29CE484222325ull;   // FNV-1a
-    for (const char c : xbe) h = (h ^ static_cast<uint8_t>(c)) * 0x100000001B3ull;
-    if (h == 0xEDECA0B085890309ull) return;
+    const uint64_t h = tw_fnv1a(xbe.data(), xbe.size());
+    if (h == kTwXbeHash) return;
     std::fprintf(stderr, "[BOOT] default.xbe is not the North American release's (%016llX, %zu bytes)\n",
                  static_cast<unsigned long long>(h), xbe.size());
     if (env_on("RECOMP_HEADLESS")) return;
@@ -294,6 +294,8 @@ int main(int argc, char **argv) {
 #if defined(__ANDROID__)
     tw_settings_load_env(true);
 #else
+    const fs::path image = image_argument(argc, argv);
+    if (!image.empty()) argc = 1;
     enter_game_root(argc);
     tw_settings_load_env(false);
 #endif
@@ -309,8 +311,11 @@ int main(int argc, char **argv) {
                 game_dir.string().c_str(), save_dir.string().c_str());
 
     std::vector<char> xbe = read_file(xbe_path);
+#if !defined(__ANDROID__)   // there MainActivity has seen to it
+    if (xbe.empty() && tw_disc_setup(game_dir, image)) xbe = read_file(xbe_path);
+#endif
     if (xbe.empty()) {
-        say_no_game(xbe_path);
+        std::fprintf(stderr, "[BOOT] cannot read %s\n", xbe_path.string().c_str());
         tw_async_log_drain();
         return 1;
     }
@@ -341,7 +346,7 @@ int main(int argc, char **argv) {
     {
         const char *mods = std::getenv("TW05_MODS_DIR");
         tw_prompt_icons_init(game_s.c_str());
-    tw_vfs_init(game_s.c_str(), mods && *mods ? mods : "mods");
+        tw_vfs_init(game_s.c_str(), mods && *mods ? mods : "mods");
     }
     tw_saves_resign(save_s.c_str());
     xbox_kernel_bridge_init();
