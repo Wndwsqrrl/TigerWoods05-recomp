@@ -5,9 +5,9 @@ import android.view.WindowManager;
 
 import org.libsdl.app.SDLActivity;
 
-/* SDL3 is linked statically into libmain.so (the repo-root CMake build), so
+/* The game. SDL3 is linked statically into libmain.so (the repo-root CMake build), so
  * only that one library is loaded. */
-public class MainActivity extends SDLActivity {
+public class GameActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);

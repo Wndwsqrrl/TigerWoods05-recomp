@@ -53,6 +53,9 @@ android {
             // CMAKE_BUILD_TYPE stays Release: the lifted code is far too large
             // to build unoptimised.
             jniDebuggable true
+            // -Ptw05IdSuffix=.test: a second app beside the installed one, with
+            // a data folder of its own (the disc picker needs an empty one).
+            applicationIdSuffix = project.findProperty('tw05IdSuffix') ?: ''
         }
         release {
             minifyEnabled false

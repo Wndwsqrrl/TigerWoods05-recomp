@@ -1,4 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tw2005_name">TW 2005</string>
+    <string name="setup_title">Add your game</string>
+    <string name="setup_text">Choose the disc image of your own Original Xbox copy of Tiger Woods PGA TOUR 2005 (USA): an .iso or .xiso file. It is unpacked once and takes about 3 GB.</string>
+    <string name="setup_choose">Choose disc image</string>
+    <string name="setup_cancel">Cancel</string>
+    <string name="setup_continue">Continue</string>
+    <string name="setup_checking">Checking the disc image…</string>
+    <string name="setup_unpacking">Unpacking… %1$d%% (%2$s of %3$s GB). Keep this screen open.</string>
+    <string name="setup_stopped">Stopped. Choose the same image again to carry on from here.</string>
+    <string name="setup_resume">The game is not completely unpacked. Choose the disc image to finish.</string>
+    <string name="setup_ps2">That is a PlayStation 2 disc. This needs the Original Xbox version of the game.</string>
+    <string name="setup_not_xbox">That is not an Original Xbox game disc image.</string>
+    <string name="setup_damaged">That disc image is damaged or incomplete. Try copying it to this device again.</string>
+    <string name="setup_other_version">This is not the North American (NTSC-U) disc this was made for, or it was modified. The game will probably crash. Unpack it anyway?</string>
+    <string name="setup_no_space">Not enough free space: another %1$s GB is needed.</string>
+    <string name="setup_not_local">That file is not on this device. Download it first, then choose the downloaded copy.</string>
+    <string name="setup_no_storage">This device\'s storage is not available right now.</string>
+    <string name="setup_no_picker">This device has no file picker.</string>
+    <string name="setup_failed">Could not unpack the image: %1$s</string>
 </resources>
