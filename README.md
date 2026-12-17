@@ -32,7 +32,7 @@ will be provided.
 - [Quick start](#quick-start) · [What's in the download](#whats-in-the-download) · [Requirements](#requirements)
 - [Getting your game files](#getting-your-game-files) · [Android](#android) · [Settings](#settings) · [Controls](#controls)
 - [PlayStation button prompts](#playstation-button-prompts-optional) · [Importing saves](#importing-ps2--original-xbox-saves) · [Mods](#mods)
-- [Known issues](#known-issues) · [Reporting issues](#reporting-issues) · [Building from source](#building-from-source)
+- [Known issues](#known-issues) · [Plans](https://github.com/Wndwsqrrl/TigerWoods05-recomp/blob/main/docs/ROADMAP.md) · [Reporting issues](#reporting-issues) · [Building from source](#building-from-source)
 - [Acknowledgements](#acknowledgements) · [Licenses](#licenses)
 
 ## Features
@@ -214,9 +214,16 @@ A file in `mods/` replaces the disc file at the same path: `mods/Data/...` stand
 
 ## Known issues
 
-- Online play does not work. EA's servers for the game are gone.
 - Rarely, the game stops while starting. Close it and start it again.
+- In 16:9, some text, menus or graphics may be off-centre or out of place. Setting **ASPECT RATIO** to 4:3
+  avoids it, and a screenshot helps to fix it.
+- Online play does not work. EA's servers for the game are gone.
+- A broken frame may flash when you leave the demo at the title screen.
+- 4K does not hold 60 FPS on every graphics card; 1080p is the default.
+- On Android, the touch buttons can cover parts of the menus.
 - Windows may warn about an unknown publisher, because the program is not signed.
+
+**[All known issues, what still needs testing, and the plans](https://github.com/Wndwsqrrl/TigerWoods05-recomp/blob/main/docs/ROADMAP.md)**
 
 ## Reporting issues
 
