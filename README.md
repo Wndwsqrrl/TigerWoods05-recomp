@@ -1,7 +1,11 @@
 # Tiger Woods PGA TOUR 2005 Recomp
 
 <p align="center">
-  <img src="docs/images/course.jpg" alt="Flying over the 11th at Sherwood, in widescreen" width="720">
+  <img src="docs/images/logo.png" alt="Tiger Woods PGA TOUR 2005" width="360">
+</p>
+
+<p align="center">
+  <img src="docs/images/course.jpg" alt="Tiger Woods on the 18th at Pebble Beach, in widescreen" width="720">
 </p>
 
 <p align="center">
