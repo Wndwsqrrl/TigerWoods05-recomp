@@ -39,6 +39,13 @@ void (sub_00200CD0)(void);
 #define TW05_WRAP_00200EB0_ (sub_00200EB0)()
 void (sub_00200EB0)(void);
 
+/* sub_001FC4A0 (recomp_0041.c): D3D's GetVisibilityTestResult; a test still
+ * counting gives its slot's previous count. */
+#define sub_001FC4A0(x) TW05_WRAP_001FC4A0_##x
+#define TW05_WRAP_001FC4A0_void sub_001FC4A0_gen(void)
+#define TW05_WRAP_001FC4A0_ (sub_001FC4A0)()
+void (sub_001FC4A0)(void);
+
 /* sub_00265801 (recomp_0049.c): XAPI XInputGetCapabilities, answered without
  * a USB round trip. */
 #define sub_00265801(x) TW05_WRAP_00265801_##x

@@ -261,6 +261,22 @@ extern "C" void sub_00200EB0(void) {
     sub_00200EB0_gen();
 }
 
+// sub_001FC4A0(index, count *, time *), stdcall: GetVisibilityTestResult. The
+// sun's code (sub_000D28B0) reads a test two frames old and does not look at
+// the return value: on the console it is always done by then. Here the GPU can
+// be further behind, and the count was left as it lay on the stack, a pointer:
+// the glare flashed at full strength. The slot still has the count of its last
+// test (EndVisibilityTest resets only the stamp and the status), so a test not
+// done yet gives that.
+extern "C" void sub_001FC4A0_gen(void);
+extern "C" void sub_001FC4A0(void) {
+    constexpr uint32_t kTestIncomplete = 0x88760828, kDevReportPages = 0x7D4;
+    const uint32_t index = guest_word(g_esp + 4), out = guest_word(g_esp + 8);
+    const uint32_t page = guest_word(guest_word(kD3dDevicePtrVa) + kDevReportPages + (index >> 8) * 4);
+    sub_001FC4A0_gen();
+    if (g_eax == kTestIncomplete && page && out) guest_word(out) = guest_word(page + (index & 0xFF) * 16 + 8);
+}
+
 // sub_00094800 (cdecl; scene node render callback, reached through the
 // descriptor table at 0x2988BC from sub_000921A0) sorts terrain vertices into
 // buckets in the static render context at [0x29A4E4] (0x002E1E40) and packs

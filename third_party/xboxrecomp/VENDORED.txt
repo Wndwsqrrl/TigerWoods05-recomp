@@ -470,3 +470,9 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     print only under RECOMP_VERBOSE=1.
   src/input/keyboard.c (MIT): RECOMP_KEY_<CONTROL>=<key names> replaces a
     control's keys in the keyboard map; the bindings are made once.
+  src/kernel/nv2a_backend.h, nv2a_pb_exec.c (MIT): Nv2aBackend.visibility
+    (optional, NULL as before): visibility tests counted by a back end that
+    rasterises. SET_ZPASS_PIXEL_COUNT_ENABLE begins and ends a count and
+    GET_REPORT hands over the address it goes to; the executor's own count
+    sees only what its software rasteriser draws, so with a back end every
+    test read 0.

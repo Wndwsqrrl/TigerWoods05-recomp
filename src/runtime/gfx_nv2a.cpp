@@ -632,9 +632,16 @@ struct State {
     // take the panel's anchor. ws_open: this frame's element a run extends.
     // k: first draw's corner; sa/sb: mode 3's x' = sa * x + sb, fixed when the
     // element is classified so later pieces of the run share it.
-    struct WsElem { float x0, x1, y0, y1; uint32_t tex; int mode; float kx, ky, sa = 1.0f, sb = 0.0f; };
+    struct WsElem { float x0, x1, y0, y1; uint32_t tex; int mode; float kx, ky, sa = 1.0f, sb = 0.0f; bool ghost = false; };
     std::vector<WsElem> ws_prev, ws_cur;
     int ws_open = -1;
+    // Visibility tests (the sun's): GL queries on their way to the title's reports.
+    struct VisTest { GLuint query; uint32_t report; float per_pixel, area; uint64_t flip; };
+    std::vector<VisTest> vis_pending;
+    std::vector<GLuint> vis_free;
+    GLuint vis_query = 0, vis_done = 0;   // counting now; counted, not reported yet
+    float vis_per_pixel = 1.0f, vis_area = 0.0f;
+    float ws_run_x1 = -1e30f;   // right end of the whole line the batch belongs to (LineQueue)
     // 3D draws into a 4:3 frame this frame, and whether last frame had a
     // world behind its 2D (ws_scale_cpu: without one, a menu or loading
     // screen, the 2D is kept whole and centred rather than pinned apart).
@@ -657,6 +664,10 @@ struct State {
     bool ws_ui_seen = false;   // this frame drew a menu piece (past the backdrop)
     bool bind_2d = false;      // the draw binding textures is screen-space 2D (not a movie)
     bool bind_movie = false;
+    // The 2D quad's own texture, and whether its coordinates stay inside it
+    // across (u) and down (v): one picture, not a tiling.
+    const Nv2aTexture *bind_once = nullptr;
+    bool once_u = false, once_v = false;
     std::vector<uint32_t> ws_bg_tex;   // textures seen as a menu backdrop (ws_scale_cpu)
     // Menu pieces in the middle that cross the centre (panels), this frame and last.
     std::vector<std::array<float, 4>> ws_cross, ws_cross_prev;
@@ -2237,10 +2248,14 @@ bool bind_texture(const Nv2aTexture *tex) {
     // A movie frame clamps: its quad overhangs the safe area by a fraction of
     // a texel, and wrapping pulled the far edge's colours in (a white line
     // along the top of the title movie, a red spot at the EA intro's right).
+    // A 2D quad showing its texture once clamps too: above 480p its last row
+    // of pixels samples so near the edge that wrapping blended in the first
+    // row (a line under the aim marker, its top border).
+    const bool once = tex == s.bind_once;
     gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
-                       static_cast<GLint>(s.bind_movie ? GL_CLAMP_TO_EDGE : wrap_mode(tex->addr_u)));
+                       static_cast<GLint>(s.bind_movie || (once && s.once_u) ? GL_CLAMP_TO_EDGE : wrap_mode(tex->addr_u)));
     gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
-                       static_cast<GLint>(s.bind_movie ? GL_CLAMP_TO_EDGE : wrap_mode(tex->addr_v)));
+                       static_cast<GLint>(s.bind_movie || (once && s.once_v) ? GL_CLAMP_TO_EDGE : wrap_mode(tex->addr_v)));
     set_texsize(tex->width, tex->height);
     return true;
 }
@@ -2298,8 +2313,11 @@ bool bind_cube(const Nv2aTexture *tex, uint32_t stride, GLenum unit) {
 // ---------------------------------------------------------------------------
 // Back-end callbacks (executor thread).
 // ---------------------------------------------------------------------------
+void flush_line();   // the held letters of a line (LineQueue)
+
 void be_clear(const Nv2aSurface *surf, const Nv2aRenderState *rs, uint32_t flags, uint32_t argb,
               uint32_t zstencil) {
+    flush_line();
     ++s.render_seq;
     if (s.trace_active)
         std::fprintf(stderr, "[GFXTRACE] clear %02X surf %08X %ux%u pitch %u fmt %u argb %08X zeta %08X rect %u %u,%u-%u,%u\n",
@@ -2470,9 +2488,13 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     const int open = s.ws_open;
     s.ws_open = -1;
     if (k == 1.0f) return {};
+    // A visibility test's quads lie over a point of the 3D picture (the sun).
+    if (s.vis_query) return {k, tw * 0.5f * (1.0f - k)};
     float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
+    uint32_t alpha = 0;
     for (uint32_t i = 0; i < b->count; ++i) {
         const Nv2aVertex &v = b->vertices[i];
+        alpha |= v.diffuse >> 24;
         if (v.rhw != 1.0f) {   // perspective: about the target's centre, as the GPU path does
             ++s.ws_3d;
             const float c = tw * 0.5f;
@@ -2481,6 +2503,10 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         x0 = std::min(x0, v.x); x1 = std::max(x1, v.x);
         y0 = std::min(y0, v.y); y1 = std::max(y1, v.y);
     }
+    // Faded out but still drawn (a Gamebreaker panel under the pause menu): it
+    // holds nothing that shows. The menu's row ends went right with it.
+    const bool ghost = !alpha && b->state->blend_enable && b->state->blend_src == 0x302;
+    auto hidden = [&](const State::WsElem &q) { return q.ghost && !ghost; };
     // The crop's edges (the whole target before the first crop) and centre.
     const float el = s.ws_r > s.ws_l ? s.ws_l : 0.0f;
     const float er = s.ws_r > s.ws_l ? s.ws_r : tw;
@@ -2511,7 +2537,13 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         }
         return centre;
     };
-    const bool in_tab_row = y0 >= top + 0.06f * sh && y1 <= top + 0.17f * sh;
+    // Not the rule over a list's first row (the main menu's PLAY NOW), which
+    // reaches up into the band: it goes with the row it is stacked on.
+    const bool row_rule = std::any_of(s.ws_cur.begin(), s.ws_cur.end(), [&](const State::WsElem &q) {
+        return !hidden(q) && (q.mode == 0 || q.mode == 2) && q.y1 > top + 0.17f * sh && std::fabs(q.x0 - x0) < 2.0f &&
+               std::fabs(q.x1 - x1) < 2.0f && y1 >= q.y0 - 4.0f && y0 <= q.y1 + 4.0f;
+    });
+    const bool in_tab_row = y0 >= top + 0.06f * sh && y1 <= top + 0.17f * sh && !row_rule;
     // Over a course too (the Tiger Proofing editor): its strip reaches well
     // past both edges, as nothing of the HUD does.
     if (s.ws_world && in_tab_row) {
@@ -2525,6 +2557,10 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     // the Hall of Legends' "CENTER TEXT" placeholders): it stays out there.
     // Pinned to the edge, 4:3 wide, its end came into view.
     if (s.ws_world && (x1 <= el || x0 >= er)) return {};
+    // Along a whole side of the picture: a shade over it, not a piece of the
+    // HUD. Tiger Vision darkens the screen with four; the bottom one, narrowed
+    // as a panel, left the corners lit and took the caddy's tip inwards.
+    if (s.ws_world && (x0 <= el + 2.0f) + (x1 >= er - 2.0f) + (y0 <= top + 2.0f) + (y1 >= top + sh - 2.0f) >= 3) return {};
     bool menu_side = false;   // a one-sided menu's middle: nothing stays centred
     // A menu's footer: its prompts are a row from the right, so anything not
     // by the left edge (the EA logo's corner) goes right with them -- decided
@@ -2650,6 +2686,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     auto extends = [&](int i) {
         if (i < 0 || i >= static_cast<int>(s.ws_cur.size())) return false;
         State::WsElem &r = s.ws_cur[static_cast<size_t>(i)];
+        if (r.ghost != ghost) return false;
         const float rh = r.y1 - r.y0;
         const float ov = std::min(y1, r.y1) - std::max(y0, r.y0);
         // The overlap allowed follows the taller of the two: a '.' is 4 px
@@ -2667,10 +2704,17 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         // arrow (16 px) whenever the aim brought that level with it, and
         // popped in from the right edge.
         if (h > 28.0f && h > 2.2f * rh) return false;
+        // Nor does what lies in a panel the line started left of: with the aim
+        // bubble level with Longest Drive's second row, that row's name went on
+        // from the bubble's text and sat beside its panel.
+        for (const State::WsElem &q : s.ws_cur)
+            if (!hidden(q) && q.y1 - q.y0 > 28.0f && r.x0 < q.x0 - 2.0f && x0 >= q.x0 && x1 <= q.x1 && (y0 + y1) * 0.5f >= q.y0 &&
+                (y0 + y1) * 0.5f <= q.y1)
+                return false;
         // Nor does what lies in a panel drawn since belong to the line.
         for (size_t j = static_cast<size_t>(i) + 1; j < s.ws_cur.size(); ++j) {
             const State::WsElem &q = s.ws_cur[j];
-            if (q.tex != tex && q.x1 - q.x0 >= 2.0f * w && x0 >= q.x0 && x1 <= q.x1 && y0 >= q.y0 && y1 <= q.y1)
+            if (!hidden(q) && q.tex != tex && q.x1 - q.x0 >= 2.0f * w && x0 >= q.x0 && x1 <= q.x1 && y0 >= q.y0 && y1 <= q.y1)
                 return false;
         }
         r.x1 = std::max(r.x1, x1);
@@ -2696,6 +2740,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
                 fx1 = std::max(fx1, p.x1);
                 break;
             }
+        fx1 = std::max(fx1, s.ws_run_x1);
         // The smallest panel holding this element (its centre inside, or the
         // element on its top or bottom edge within its width): this frame's
         // first, then last frame's.
@@ -2709,7 +2754,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
                 // string itself would hold each other frame to frame and
                 // keep whatever anchor they once had. A panel of this frame
                 // may: the scorecard's tab has its body's texture.
-                if (pw < 2.0f * w || pw < 24.0f || p.mode < 0) continue;
+                if (pw < 2.0f * w || pw < 24.0f || p.mode < 0 || hidden(p)) continue;
                 if (p.tex == tex && (&v != &s.ws_cur || ph <= 28.0f)) continue;
                 const bool inside = mx >= p.x0 && mx <= p.x1 && my >= p.y0 && my <= p.y1;
                 const bool on_edge = std::min(x1, p.x1) - std::max(x0, p.x0) >= 0.25f * w &&
@@ -2727,7 +2772,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         auto stacked = [&](const std::vector<State::WsElem> &v) {
             const State::WsElem *best = nullptr;
             for (const auto &q : v)
-                if (q.mode >= 0 && !same(q) && std::fabs(q.x0 - x0) < 2.0f && std::fabs(q.x1 - x1) < 2.0f &&
+                if (q.mode >= 0 && !hidden(q) && !same(q) && std::fabs(q.x0 - x0) < 2.0f && std::fabs(q.x1 - x1) < 2.0f &&
                     y1 >= q.y0 - 4.0f && y0 <= q.y1 + 4.0f)
                     best = &q;
             return best;
@@ -2738,7 +2783,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         auto beside = [&](const std::vector<State::WsElem> &v) {
             const State::WsElem *best = nullptr;
             for (const auto &q : v)
-                if (q.mode >= 0 && q.mode <= 2 && !same(q) && w >= 16.0f && h >= 16.0f && std::fabs(y0 - q.y0) < 1.0f &&
+                if (q.mode >= 0 && q.mode <= 2 && !hidden(q) && !same(q) && w >= 16.0f && h >= 16.0f && std::fabs(y0 - q.y0) < 1.0f &&
                     std::fabs(y1 - q.y1) < 1.0f && (std::fabs(x1 - q.x0) < 1.0f || std::fabs(x0 - q.x1) < 1.0f))
                     best = &q;
             return best;
@@ -2747,7 +2792,14 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
         if (!p) p = beside(s.ws_cur);
         if (!p) p = holder(s.ws_cur, s.ws_cur.size());
         if (!p) p = holder(s.ws_prev, s.ws_prev.size());
-        if (footer_row && fx0 > el + 0.25f * (er - el) && x1 - x0 < 0.5f * (er - el)) {
+        // A caption centred under a menu's panel (Course Select's Tiger Proofed
+        // page) comes a frame before the panel: it is no button prompt, nor
+        // part of the EA logo's corner its first letter lies in.
+        const bool caption = footer_row && !s.ws_world && y1 <= top + 0.90f * sh && fx0 < cx - 8.0f && fx1 > cx + 8.0f &&
+                             std::fabs((fx0 + fx1) * 0.5f - cx) < 0.03f * (er - el);
+        if (caption) {
+            mode = 1;
+        } else if (footer_row && fx0 > el + 0.25f * (er - el) && x1 - x0 < 0.5f * (er - el)) {
             mode = 2;   // a footer prompt, by its line's first glyph (the bar itself stretches)
         } else if (p) {
             mode = p->mode == 3 ? (mx < cx - band ? 0 : mx > cx + band ? 2 : 1) : p->mode;
@@ -2772,13 +2824,13 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
             // being translucent, a notch showed where one column got both.
             for (const auto *v : {&s.ws_cur, &s.ws_prev})
                 for (const auto &q : *v)
-                    if (q.mode == 0 && !same(q) && std::fabs(q.x1 - fx0) < 0.75f && y0 < q.y1 && y1 > q.y0)
+                    if (q.mode == 0 && !hidden(q) && !same(q) && std::fabs(q.x1 - fx0) < 0.75f && y0 < q.y1 && y1 > q.y0)
                         l = left.a * q.x1 + left.b;
             stretch.a = fx1 > fx0 ? (rr - l) / (fx1 - fx0) : k;
             stretch.b = l - stretch.a * fx0;
         }
         if (s.ws_cur.size() < 4096) {
-            s.ws_cur.push_back({x0, x1, y0, y1, tex, mode, x0, y0, stretch.a, stretch.b});
+            s.ws_cur.push_back({x0, x1, y0, y1, tex, mode, x0, y0, stretch.a, stretch.b, ghost});
             s.ws_open = static_cast<int>(s.ws_cur.size()) - 1;
         }
     }
@@ -2796,7 +2848,7 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
     }
 }
 
-void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
+void draw_batch(const Nv2aSurface *surf, const Nv2aBatch *b) {
     if (!b->count) return;
     const auto t_draw = std::chrono::steady_clock::now();
     ++s.draw_seq;
@@ -2831,6 +2883,18 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
                         my1 - my0 >= 0.85f * (surf->height - 2 * surf->clip_y));
     }
     s.bind_2d = s.bind_2d && !s.bind_movie;
+    s.bind_once = nullptr;
+    if (s.bind_2d && b->texture && b->texture->width && b->texture->height) {
+        float u0 = 1e30f, u1 = -1e30f, v0 = 1e30f, v1 = -1e30f;
+        for (uint32_t i = 0; i < b->count; ++i) {
+            u0 = std::min(u0, b->vertices[i].u); u1 = std::max(u1, b->vertices[i].u);
+            v0 = std::min(v0, b->vertices[i].v); v1 = std::max(v1, b->vertices[i].v);
+        }
+        const float tw = static_cast<float>(b->texture->width), th = static_cast<float>(b->texture->height);
+        s.once_u = u0 >= -0.01f && u1 <= tw + 0.01f;
+        s.once_v = v0 >= -0.01f && v1 <= th + 0.01f;
+        s.bind_once = b->texture;
+    }
     for (int st = 1; st < 4; ++st) {
         float *m = s.ubo.tcm[st - 1];
         m[0] = m[1] = m[2] = 0.0f;
@@ -2943,6 +3007,15 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
                              b->vertices[i].rhw, b->vertices[i].diffuse, b->vertices[i].u,
                              b->vertices[i].v);
     }
+    if (s.vis_query) {   // GL pixels to a console pixel, and the test's whole size
+        s.vis_per_pixel = static_cast<float>(t->sw) * static_cast<float>(t->sh) /
+                          (static_cast<float>(t->width) * static_cast<float>(t->height)) * s.ubo.ff[3];
+        for (uint32_t i = 0, n = b->indices ? b->index_count : b->count; i + 2 < n; i += 3) {
+            auto at = [&](uint32_t j) -> const Nv2aVertex & { return b->vertices[b->indices ? b->indices[j] : j]; };
+            const Nv2aVertex &p = at(i), &q = at(i + 1), &r = at(i + 2);
+            s.vis_area += 0.5f * std::fabs((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+        }
+    }
     s.ubo.fi[0] = textured ? 1 : 0;
     apply_combiner(b, textured);
     {
@@ -2990,7 +3063,147 @@ void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
     { const double dms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_draw).count(); s.st_draw_ms += dms; s.fc.draw_ms += dms; }
 }
 
+// Reframing places a line of text by its whole extent, but the title draws it
+// a letter per batch. Last frame's extent serves a line that was there already;
+// a new or changing one (a caption's first frame, a payout being counted up)
+// was placed by its first letter and jumped a frame later. So the letters of a
+// line are held until something else is drawn, and go out knowing its end.
+struct LineQueue {
+    struct Item {
+        Nv2aSurface surf;
+        Nv2aBatch batch;
+        Nv2aRenderState state;
+        Nv2aCombiner combiner;
+        Nv2aTexture tex[4];
+        std::vector<Nv2aVertex> verts;
+        std::vector<uint32_t> indices;
+    };
+    std::vector<Item> items;   // reused: n of them are held
+    size_t n = 0;
+    float x1 = 0.0f, y0 = 0.0f, y1 = 0.0f;
+
+    void flush() {
+        if (!n) return;
+        const size_t held = n;
+        n = 0;
+        s.ws_run_x1 = x1;
+        for (size_t i = 0; i < held; ++i) draw_batch(&items[i].surf, &items[i].batch);
+        s.ws_run_x1 = -1e30f;
+    }
+
+    // Holds the batch if it is a letter (or a button icon in a line).
+    bool hold(const Nv2aSurface *surf, const Nv2aBatch *b) {
+        if (!b->texture || b->count < 3 || b->count > 6 || b->index_count > 6 || ws_scale_for(surf) == 1.0f) return false;
+        float bx0 = 1e30f, bx1 = -1e30f, by0 = 1e30f, by1 = -1e30f;
+        for (uint32_t i = 0; i < b->count; ++i) {
+            const Nv2aVertex &v = b->vertices[i];
+            if (v.rhw != 1.0f) return false;
+            bx0 = std::min(bx0, v.x); bx1 = std::max(bx1, v.x);
+            by0 = std::min(by0, v.y); by1 = std::max(by1, v.y);
+        }
+        const float h = by1 - by0, w = bx1 - bx0;
+        if (!(h > 0.0f && h <= 28.0f && w <= 4.0f * std::max(h, 8.0f))) return false;
+        if (n) {   // the next of the line held (as ws_scale_cpu's extends)?
+            const float rh = y1 - y0, lh = std::max(h, rh);
+            if (surf->color_va != items[0].surf.color_va || n >= 256 ||
+                !(std::min(by1, y1) - std::max(by0, y0) > 0.5f * std::min(h, rh) && bx0 >= x1 - 0.5f * lh &&
+                  bx0 <= x1 + 1.5f * h))
+                flush();
+        }
+        if (!n) { x1 = bx1; y0 = by0; y1 = by1; }
+        x1 = std::max(x1, bx1); y0 = std::min(y0, by0); y1 = std::max(y1, by1);
+        if (items.empty()) items.resize(256);   // once: the batches point into their items
+        Item &it = items[n++];
+        it.surf = *surf;
+        it.batch = *b;
+        it.state = *b->state;
+        it.batch.state = &it.state;
+        if (b->combiner) { it.combiner = *b->combiner; it.batch.combiner = &it.combiner; }
+        it.tex[0] = *b->texture;
+        it.batch.texture = &it.tex[0];
+        for (int st = 1; st < 4; ++st)
+            if (b->stage_tex[st]) { it.tex[st] = *b->stage_tex[st]; it.batch.stage_tex[st] = &it.tex[st]; }
+        it.verts.assign(b->vertices, b->vertices + b->count);
+        it.batch.vertices = it.verts.data();
+        if (b->indices) { it.indices.assign(b->indices, b->indices + b->index_count); it.batch.indices = it.indices.data(); }
+        return true;
+    }
+} line_queue;
+void flush_line() { line_queue.flush(); }
+
+// Visibility tests (D3D's Begin/EndVisibilityTest), as GL occlusion queries.
+// The title reads each answer some frames later, so none is waited for before
+// the flip after next. GLES 3.0 only tells whether any pixel passed.
+void vis_report(uint32_t report, uint32_t pixels) {
+    static uint64_t stamp = 0;
+    const uint32_t done = 0;
+    stamp += 1000;
+    uint8_t *at = guest_ptr(report);
+    std::memcpy(at, &stamp, 8);
+    std::memcpy(at + 8, &pixels, 4);
+    std::memcpy(at + 12, &done, 4);
+}
+
+void be_visibility(int op, uint32_t report) {
+    constexpr GLenum kSamplesPassed = 0x8914, kAnySamplesPassed = 0x8C2F;
+    const GLenum target = gles_mode() ? kAnySamplesPassed : kSamplesPassed;
+    line_queue.flush();
+    auto stop = [&] {
+        if (!s.vis_query) return;
+        gl.glEndQuery(target);
+        if (s.vis_done) s.vis_free.push_back(s.vis_done);
+        s.vis_done = s.vis_query;
+        s.vis_query = 0;
+    };
+    if (op == NV2A_VIS_BEGIN) {
+        stop();
+        if (s.vis_free.empty()) {
+            GLuint q = 0;
+            gl.glGenQueries(1, &q);
+            s.vis_free.push_back(q);
+        }
+        s.vis_query = s.vis_free.back();
+        s.vis_free.pop_back();
+        s.vis_area = 0.0f;
+        s.vis_per_pixel = 1.0f;
+        gl.glBeginQuery(target, s.vis_query);
+    } else if (op == NV2A_VIS_END) {
+        stop();
+    } else if (s.vis_done) {
+        s.vis_pending.push_back({s.vis_done, report, s.vis_per_pixel, s.vis_area, s.flip_no});
+        s.vis_done = 0;
+    } else {
+        vis_report(report, 0);
+    }
+}
+
+void vis_collect() {
+    constexpr GLenum kQueryResult = 0x8866, kQueryResultAvailable = 0x8867;
+    size_t n = 0;
+    for (; n < s.vis_pending.size(); ++n) {
+        const State::VisTest &v = s.vis_pending[n];
+        GLuint got = 0;
+        if (s.flip_no < v.flip + 2) {
+            gl.glGetQueryObjectuiv(v.query, kQueryResultAvailable, &got);
+            if (!got) break;
+        }
+        gl.glGetQueryObjectuiv(v.query, kQueryResult, &got);
+        const float pixels = gles_mode() ? (got ? v.area : 0.0f) : static_cast<float>(got) / std::max(v.per_pixel, 1e-3f);
+        vis_report(v.report, static_cast<uint32_t>(std::min(pixels, v.area) + 0.5f));
+        s.vis_free.push_back(v.query);
+    }
+    s.vis_pending.erase(s.vis_pending.begin(), s.vis_pending.begin() + static_cast<std::ptrdiff_t>(n));
+}
+
+void be_draw(const Nv2aSurface *surf, const Nv2aBatch *b) {
+    if (line_queue.hold(surf, b)) return;
+    line_queue.flush();
+    draw_batch(surf, b);
+}
+
 void be_flip() {
+    line_queue.flush();
+    vis_collect();
     {
         if (s.stall_ms < 0) {
             const char *v = std::getenv("RECOMP_STALL_MS");
@@ -3153,6 +3366,25 @@ void host_present(Target &t);
 // the menus' screen transitions) keeps the last frame shown, as the display
 // would: presenting that pass flashed black around a pixelated golfer and
 // resized the picture for a frame.
+// Lines of this frame's text that lie across one another (not a line and its
+// shadow, nor one that is faded out).
+int crossed_lines() {
+    int n = 0;
+    auto line = [](const State::WsElem &e) { return !e.ghost && e.y1 - e.y0 <= 20.0f && e.x1 - e.x0 >= 1.5f * (e.y1 - e.y0); };
+    for (size_t i = 0; i < s.ws_cur.size(); ++i) {
+        const State::WsElem &a = s.ws_cur[i];
+        if (!line(a)) continue;
+        for (size_t j = i + 1; j < s.ws_cur.size(); ++j) {
+            const State::WsElem &b = s.ws_cur[j];
+            if (b.tex != a.tex || !line(b)) continue;
+            if (std::fabs(a.x0 - b.x0) < 4.0f && std::fabs(a.x1 - b.x1) < 4.0f) continue;
+            n += std::min(a.x1, b.x1) - std::max(a.x0, b.x0) > 8.0f &&
+                 std::min(a.y1, b.y1) - std::max(a.y0, b.y0) > 0.4f * std::min(a.y1 - a.y0, b.y1 - b.y0);
+        }
+    }
+    return n;
+}
+
 uint32_t present_target() {
     static uint32_t last_frame = 0;
     auto frame_sized = [](uint32_t va) {
@@ -3184,6 +3416,17 @@ uint32_t present_target() {
         flat_frame = s.present_va ? s.present_va : s.current_va;
     s.flip_repeats = world && alternating && flat_frame && frame_sized(flat_frame);
     if (s.flip_repeats) return flat_frame;
+    // One screen's text over another's: between the scorecard and the money
+    // breakdown the title draws a frame with the new panel and both screens'
+    // lines. The picture before it stays up instead, for that one frame
+    // (some screens' own lines touch too: they only start a frame later).
+    static bool was_crossed = false;
+    static uint64_t held_flip = 0;
+    const bool crossed = crossed_lines() >= 2;
+    s.flip_repeats = crossed && !was_crossed && s.flip_no >= held_flip + 30 && last_frame && frame_sized(last_frame);
+    if (s.flip_repeats) held_flip = s.flip_no;
+    was_crossed = crossed;
+    if (s.flip_repeats) return last_frame;
     uint32_t va = s.current_va;
     if (s.present_va) {
         const auto it = s.targets.find(s.present_va);
@@ -3195,6 +3438,7 @@ uint32_t present_target() {
 }
 
 void be_present_sync() {
+    line_queue.flush();
     if (!s.ready) return;
     const uint32_t present_va = present_target();
     {   // TW05_GFX_PRESENT_LOG=1: log each change of the surface shown.
@@ -4276,9 +4520,11 @@ void vsh_bind_attributes(const Nv2aProgramBatch *pb) {
 }
 
 int be_draw_program(const Nv2aSurface *surf, const Nv2aBatch *b) {
+    line_queue.flush();
     const Nv2aProgramBatch *pb = b->program;
     if (!pb || !s.vsh_gpu || !init_gl()) return 0;
     s.bind_2d = s.bind_movie = false;
+    s.bind_once = nullptr;
     uint8_t kind[16];
     for (int k = 0; k < 16; ++k) {
         const Nv2aProgramAttr &a = pb->attr[k];
@@ -4406,7 +4652,7 @@ int be_draw_program(const Nv2aSurface *surf, const Nv2aBatch *b) {
     return 1;
 }
 
-const Nv2aBackend kBackend = {be_clear, be_draw, be_flip, be_draw_program};
+const Nv2aBackend kBackend = {be_clear, be_draw, be_flip, be_draw_program, be_visibility};
 
 }  // namespace
 

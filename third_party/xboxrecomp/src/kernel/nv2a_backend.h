@@ -182,7 +182,15 @@ typedef struct {
      * Returns 0 to decline; the executor then transforms it on the CPU and
      * calls draw. */
     int (*draw_program)(const Nv2aSurface *s, const Nv2aBatch *b);
+    /* Optional: visibility tests (D3D's Begin/EndVisibilityTest), which only
+     * the back end can count when it rasterises. BEGIN counts from zero the
+     * pixels that pass the depth test, END stops, REPORT wants the count at
+     * guest address `report` -- a 64-bit time stamp, the count, then 0 for
+     * "done" -- now or some frames later. */
+    void (*visibility)(int op, uint32_t report);
 } Nv2aBackend;
+
+enum { NV2A_VIS_BEGIN, NV2A_VIS_END, NV2A_VIS_REPORT };
 
 /* Register (or, with NULL, remove) the back end. Call before the title starts
  * submitting work; the executor must also be enabled (RECOMP_PB_EXEC). */
