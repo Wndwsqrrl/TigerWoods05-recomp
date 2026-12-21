@@ -154,6 +154,13 @@ if(WIN32)
 else()
     target_sources(tw2005 PRIVATE src/platform/fault_posix.cpp)
 endif()
+# Linux (glibc, x86_64): keep the program starting on older glibc releases
+# (src/platform/glibc_compat.c).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    target_sources(tw2005 PRIVATE src/platform/glibc_compat.c)
+    target_link_options(tw2005 PRIVATE
+        -Wl,--wrap=asinf -Wl,--wrap=acosf -Wl,--wrap=log10f -Wl,--wrap=sqrtf -Wl,--wrap=atan2f)
+endif()
 target_link_libraries(tw2005 PRIVATE tw05_recomp_gen xboxrecomp SDL3_net::SDL3_net ${TW05_SDL3_TARGET})
 if(WIN32)
     target_link_libraries(tw2005 PRIVATE d3d11 dxgi dxguid winmm dbghelp)

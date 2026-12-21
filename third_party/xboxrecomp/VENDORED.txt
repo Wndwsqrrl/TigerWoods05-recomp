@@ -476,3 +476,6 @@ taken from MLB 2K5's tree at c9596a1; changes from here on are recorded below).
     GET_REPORT hands over the address it goes to; the executor's own count
     sees only what its software rasteriser draws, so with a back end every
     test read 0.
+  src/apu/apu_core.c (LGPL-2.1-or-later): the interrupt counters are LONG, as
+    the Interlocked functions take (long is 64-bit on Linux; GCC 15 refuses
+    the mismatch), and are printed as long.

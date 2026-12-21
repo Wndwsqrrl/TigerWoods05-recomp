@@ -288,7 +288,7 @@ static int apu_call_isr(void)
  * how often the routine was posted to a gate holder, run here, and claimed.
  * A DirectSound that streams slowly shows here as a line that is up far more
  * often than it is serviced. */
-static volatile long s_irq_up, s_irq_posted, s_irq_held, s_irq_run_here, s_irq_run_holder, s_irq_claimed;
+static volatile LONG s_irq_up, s_irq_posted, s_irq_held, s_irq_run_here, s_irq_run_holder, s_irq_claimed;
 extern uint64_t xbox_HostNowNs(void);
 static void apu_irq_report(void)
 {
@@ -308,9 +308,9 @@ static void apu_irq_report(void)
         return;
     last = now;
     fprintf(stderr, "[APU] irq/10s: line up %ld, posted %ld, held off %ld, run here %ld, run by holder %ld, claimed %ld\n",
-            InterlockedExchange(&s_irq_up, 0), InterlockedExchange(&s_irq_posted, 0),
-            InterlockedExchange(&s_irq_held, 0), InterlockedExchange(&s_irq_run_here, 0),
-            InterlockedExchange(&s_irq_run_holder, 0), InterlockedExchange(&s_irq_claimed, 0));
+            (long)InterlockedExchange(&s_irq_up, 0), (long)InterlockedExchange(&s_irq_posted, 0),
+            (long)InterlockedExchange(&s_irq_held, 0), (long)InterlockedExchange(&s_irq_run_here, 0),
+            (long)InterlockedExchange(&s_irq_run_holder, 0), (long)InterlockedExchange(&s_irq_claimed, 0));
     fflush(stderr);
 }
 
