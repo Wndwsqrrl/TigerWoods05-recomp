@@ -3,9 +3,10 @@
 What is wrong today, what has not been tested enough, and what may come next. Plans are intentions, not
 promises, and there are no dates.
 
-Last updated for **v1.0.0**.
+Last updated for **v1.0.1**.
 
 - [Where things stand](#where-things-stand)
+- [Fixed in v1.0.1](#fixed-in-v101)
 - [Known issues](#known-issues)
 - [Not tested enough](#not-tested-enough)
 - [Plans](#plans)
@@ -23,6 +24,16 @@ Last updated for **v1.0.0**.
 | Set up from a disc image | Works | Works by naming the image; file window not tried | Works |
 | PS2 / Xbox save import | Works | Works | Not in the app |
 | Online play | No | No | No |
+
+## Fixed in v1.0.1
+
+- The scorecard's text flashing over the money breakdown after a match (in 16:9)
+- Golfer names outside the Longest Drive popup
+- Tiger Vision's dark edges, and the caddy tip, putter bar and Longest Putt panel moving when it starts
+- The right side of the pause menu out of place after a popup
+- The Course Select caption jumping from the left to the centre
+- The sun's glare flickering
+- A faint line under the aim marker
 
 ## Known issues
 
@@ -43,6 +54,8 @@ Last updated for **v1.0.0**.
 
   **To get around it**, set **ASPECT RATIO** to 4:3 in PC SETTINGS, or pick the **XBOX / PS2** preset. Please send
   a [screenshot](#how-to-help) and say which screen it is: each one has to be found and fixed by itself.
+- **Text over the money breakdown in 4:3.** Between the scorecard and the money breakdown, the game draws one
+  frame with the text of both. That frame is skipped in 16:9 but may still show in 4:3.
 - **Flash when leaving the attract demo.** If you leave the demo that plays at the title screen, a blue or
   broken frame may show before the menu. The game reuses the course's memory while its last frame is
   still being drawn. It did not appear in the latest tests, but the cause is still there: the one certain
@@ -87,14 +100,15 @@ Last updated for **v1.0.0**.
 
 These may work perfectly. Nobody has checked them well enough to say so.
 
-- **Every screen in 16:9.** The less visited ones above all: tournaments, records, medals, the money
-  breakdown, the course editor and the messages that pop up during a round.
+- **Every screen in 16:9.** The less visited ones above all: tournaments, records, medals, the course
+  editor and the messages that pop up during a round.
 - **Full rounds on every course**, and long sessions. One full round at Pebble Beach has been confirmed.
 - **Several players on one machine**, with one controller each or passing one around.
 - **Linux on a real machine.** It was tested under Windows' Linux layer (WSL) only.
-- **Graphics cards** other than NVIDIA RTX 4050 and recent Intel. AMD has not been tried.
+- **Graphics cards** other than NVIDIA RTX 4050 and recent Intel. One player reports good results
+  on an AMD RX 9060 XT; no other AMD card is known to have been tried.
 - **Old PCs.** The weak PC above was a fast one held back.
-- **Android devices** other than a Galaxy Tab S8+.
+- **Android devices** other than a Galaxy Tab S8+, and v1.0.1 on any device.
 - **Remapped buttons on a real controller.** They were tested with a simulated one.
 - **Action Replay MAX (`.max`) and CodeBreaker (`.cbs`) saves.** The importer reads them, but there was no real
   file to try.
@@ -110,7 +124,7 @@ The base game comes first.
 3. Go through every menu and course screen in 16:9 and fix text and panels that are out of place.
 4. Fix the flickering rings.
 5. Play full rounds on every course and fix what turns up.
-6. Act on reports from the first release.
+6. Act on players' reports.
 
 ### Comfort
 
