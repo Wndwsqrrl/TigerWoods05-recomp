@@ -661,6 +661,7 @@ struct State {
     bool ws_tabs = false, ws_tabs_prev = false;   // a tab strip drawn over a course
     WsBox ws_side, ws_side_prev;
     bool ws_world = false;
+    bool ultrawide = false;   // RECOMP_ULTRAWIDE: 21:9 on the course, 16:9 in the menus
     bool ws_ui_seen = false;   // this frame drew a menu piece (past the backdrop)
     bool bind_2d = false;      // the draw binding textures is screen-space 2D (not a movie)
     bool bind_movie = false;
@@ -749,6 +750,7 @@ struct State {
     struct PresentBuf {
         GLuint tex = 0, fbo = 0;
         uint32_t w = 0, h = 0;
+        uint32_t aw = 0, ah = 0;  // the frame shape it was drawn for (out_w x out_h then)
         GLsync ready = nullptr;   // executor's drawing into it done
         GLsync done = nullptr;    // window thread's sampling of it done
     };
@@ -2158,6 +2160,11 @@ bool bind_texture(const Nv2aTexture *tex) {
             const uint32_t by = sharp ? static_cast<uint32_t>(uf) : 1u;
             gl.glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), static_cast<GLsizei>(r->w * by),
                             static_cast<GLsizei>(r->h * by), 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            // The object may last have held a single-level texture (the original,
+            // before its replacement matched): levels past its old MAX_LEVEL are
+            // not generated, and once it is raised below the texture is
+            // incomplete and samples black (Greek Isles' beach on hole 1).
+            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
             gl.glGenerateMipmap(GL_TEXTURE_2D);
             uint32_t m = 1, d = std::max(r->w, r->h);
             while (d > 1) { d >>= 1; ++m; }
@@ -2220,6 +2227,7 @@ bool bind_texture(const Nv2aTexture *tex) {
             // distant video board into sparkle.
             e.mips = 1;
             if (!up && tex->levels > 1 && !tex->pitch) {
+                gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);   // as above
                 gl.glGenerateMipmap(GL_TEXTURE_2D);
                 uint32_t m = 1, d = std::max(tex->width, tex->height);
                 while (d > 1) { d >>= 1; ++m; }
@@ -2418,6 +2426,19 @@ void apply_combiner(const Nv2aBatch *b, bool textured) {
 // menus. Set at each present; read from the input thread.
 std::atomic<bool> g_in_world{false};
 extern "C" int tw_gfx_in_world(void) { return g_in_world.load(std::memory_order_relaxed); }
+
+// The frame's width for its height. 21:9 is 3440x1440's 43:18, and only while
+// the course is up: the menus' 2D is laid out for 16:9 at most. A close-up on
+// the course draws too little 3D to count as one, so the course is over only
+// once neither test sees it.
+uint32_t frame_width(uint32_t h, bool wide, bool course) {
+    if (!wide) return (h * 4u + 1u) / 3u;
+    return course ? (h * 43u + 9u) / 18u : (h * 16u + 8u) / 9u;
+}
+bool ultrawide_now() {
+    const bool was = s.out_h && s.out_w > s.out_h * 2u;
+    return s.ultrawide && (g_in_world.load(std::memory_order_relaxed) || (was && s.ws_world));
+}
 
 // How much wider than the title's 4:3 view the window shows: 1 / ws_x while
 // reframing (title_glue.cpp widens the game's culling by it).
@@ -3292,7 +3313,7 @@ void be_flip() {
 // its own between frames.
 struct Live {
     std::mutex mu;
-    bool frame = false, wide = false, full = false;   // frame: set since the last flip
+    bool frame = false, wide = false, full = false, ultra = false;   // frame: set since the last flip
     float scale = 1.0f;
     std::atomic<int> aniso{0};            // wanted level; 0: unchanged
     std::atomic<int> vsync{-1}, window{-1};
@@ -3304,7 +3325,7 @@ struct Live {
 void apply_live() {
     if (const int a = live.aniso.exchange(0)) s.aniso = std::max<GLint>(1, std::min<GLint>(a, s.aniso_max));
     float scale;
-    bool wide, full;
+    bool wide, full, ultra;
     {
         std::lock_guard<std::mutex> lk(live.mu);
         if (!live.frame) return;
@@ -3312,6 +3333,7 @@ void apply_live() {
         scale = live.scale;
         wide = live.wide;
         full = live.full;
+        ultra = live.ultra;
     }
     if (scale != s.scale) {
         // Every target is remade at the new size on its next use, from its
@@ -3334,7 +3356,8 @@ void apply_live() {
         s.scale = scale;
     }
     const uint32_t h = static_cast<uint32_t>(480.0f * scale + 0.5f);
-    const uint32_t w = wide ? (h * 16u + 8u) / 9u : (h * 4u + 1u) / 3u;
+    s.ultrawide = wide && ultra;
+    const uint32_t w = frame_width(h, wide, ultrawide_now());
     const bool reshape = static_cast<uint64_t>(w) * s.out_h * 100 / h / s.out_w != 100;
     {
         std::lock_guard<std::mutex> lk(s.win_mu);
@@ -3702,10 +3725,10 @@ void host_window_main() {
             gl.glClearColor(0, 0, 0, 1);
             gl.glClear(GL_COLOR_BUFFER_BIT);
             if (ww > 0 && wh > 0) {
-                int w = ww, h = static_cast<int>(static_cast<int64_t>(ww) * s.out_h / s.out_w);
+                int w = ww, h = static_cast<int>(static_cast<int64_t>(ww) * b.ah / b.aw);
                 if (h > wh) {
                     h = wh;
-                    w = static_cast<int>(static_cast<int64_t>(wh) * s.out_w / s.out_h);
+                    w = static_cast<int>(static_cast<int64_t>(wh) * b.aw / b.ah);
                 }
                 gl.glViewport((ww - w) / 2, (wh - h) / 2, w, h);
                 gl.glUseProgram(prog);
@@ -4054,8 +4077,6 @@ Crop present_crop(Target &t) {
         }
     }
     if (s.widescreen) {
-        s.ws_x = static_cast<float>(c.x1 - c.x0) / static_cast<float>(c.y1 - c.y0) *
-                 static_cast<float>(s.out_h) / static_cast<float>(s.out_w);
         s.ws_l = static_cast<float>(c.x0);
         s.ws_r = static_cast<float>(c.x1);
         s.ws_prev.swap(s.ws_cur);
@@ -4085,6 +4106,15 @@ Crop present_crop(Target &t) {
         if (course) world_flip = s.flip_no + 1;
         g_in_world.store(world_flip && s.flip_no + 1 - world_flip < 30, std::memory_order_relaxed);
     }
+    if (s.widescreen) {   // the next frame's shape, and its 3D's
+        if (s.ultrawide) {
+            const uint32_t w = frame_width(s.out_h, true, ultrawide_now());
+            std::lock_guard<std::mutex> lk(s.win_mu);
+            s.out_w = w;
+        }
+        s.ws_x = static_cast<float>(c.x1 - c.x0) / static_cast<float>(c.y1 - c.y0) *
+                 static_cast<float>(s.out_h) / static_cast<float>(s.out_w);
+    }
     shown = c;
     shown_w = t.width;
     shown_h = t.height;
@@ -4096,6 +4126,7 @@ Crop present_crop(Target &t) {
 void host_present(Target &t) {
     if (s.dump_path && s.dump_every && ++s.dump_n % s.dump_every == 0) host_dump(t);
     host_capture(t);
+    const uint32_t aw = s.out_w, ah = s.out_h;   // this frame's; present_crop sets the next one's
     const Crop crop = present_crop(t);
     const uint32_t cw = scaled(crop.x1) - scaled(crop.x0), ch = scaled(crop.y1) - scaled(crop.y0);
     // A buffer the window thread is neither showing next nor drawing from.
@@ -4195,6 +4226,8 @@ void host_present(Target &t) {
     gl.glFlush();   // the window thread's context waits on this fence
     {
         std::lock_guard<std::mutex> lk(s.win_mu);
+        pb.aw = aw;
+        pb.ah = ah;
         s.p_latest = bi;
         ++s.p_seq;
     }
@@ -4679,11 +4712,12 @@ float tw_gfx_parse_scale(const char *rs) {
     return scale >= 1.0f ? std::min(scale, 6.0f) : 1.0f;
 }
 
-void tw_gfx_set_frame(float scale, bool wide, bool full_frame) {
+void tw_gfx_set_frame(float scale, bool wide, bool full_frame, bool ultrawide) {
     std::lock_guard<std::mutex> lk(live.mu);
     live.scale = scale;
     live.wide = wide;
     live.full = full_frame;
+    live.ultra = ultrawide;
     live.frame = true;
 }
 void tw_gfx_set_aniso(int level) { live.aniso = std::max(1, level); }
@@ -4714,6 +4748,9 @@ extern "C" void tw_gfx_init(void) {
         const char *ws = std::getenv("RECOMP_WIDESCREEN");
         s.out_h = static_cast<uint32_t>(480.0f * scale + 0.5f);
         s.out_w = (ws && *ws && *ws != '0') ? (s.out_h * 16u + 8u) / 9u : (s.out_h * 4u + 1u) / 3u;
+        // RECOMP_ULTRAWIDE=1 (with RECOMP_WIDESCREEN=1): 21:9 on the course.
+        const char *uw = std::getenv("RECOMP_ULTRAWIDE");
+        s.ultrawide = ws && *ws && *ws != '0' && uw && *uw && *uw != '0';
         // RECOMP_FULL_FRAME=0: a 4:3 window shows the whole 640x480 buffer,
         // the TV-safe border's black margins included.
         const char *ff = std::getenv("RECOMP_FULL_FRAME");

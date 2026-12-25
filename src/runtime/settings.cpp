@@ -72,8 +72,8 @@ int row_get(int row);
 void row_set(int row, int option);
 
 void apply_frame() {
-    tw_gfx_set_frame(kScale[static_cast<size_t>(row_get(kRes))], row_get(kAspect) == 0,
-                     row_get(kFullFrame) == 0);
+    tw_gfx_set_frame(kScale[static_cast<size_t>(row_get(kRes))], row_get(kAspect) != 1,
+                     row_get(kFullFrame) == 0, row_get(kAspect) == 2);
 }
 
 // PRESET: the three rows that cost speed, or (DEFAULTS) every row. Measured on
@@ -162,8 +162,10 @@ std::vector<Row> make_rows() {
          [](int o) { tw_gfx_set_window_mode(o); },
          [] { return tw_gfx_window_mode(); }},   // F11 changes it as well
         {"ASPECT RATIO",
-         {{"16:9 WIDESCREEN", {{"RECOMP_WIDESCREEN", "1"}}}, {"4:3", {{"RECOMP_WIDESCREEN", "0"}}}},
-         [] { return env_on("RECOMP_WIDESCREEN", false) ? 0 : 1; },
+         {{"16:9 WIDESCREEN", {{"RECOMP_WIDESCREEN", "1"}, {"RECOMP_ULTRAWIDE", "0"}}},
+          {"4:3", {{"RECOMP_WIDESCREEN", "0"}, {"RECOMP_ULTRAWIDE", "0"}}},
+          {"21:9 ON COURSE", {{"RECOMP_WIDESCREEN", "1"}, {"RECOMP_ULTRAWIDE", "1"}}}},   // the menus stay 16:9
+         [] { return !env_on("RECOMP_WIDESCREEN", false) ? 1 : env_on("RECOMP_ULTRAWIDE", false) ? 2 : 0; },
          [](int) { apply_frame(); }},
         {"4:3 FULL FRAME",
          {{"ON", {{"RECOMP_FULL_FRAME", "1"}}}, {"OFF", {{"RECOMP_FULL_FRAME", "0"}}}},

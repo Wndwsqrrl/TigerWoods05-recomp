@@ -26,7 +26,7 @@ void tw_settings_save();                     // changed rows to tw2005.env
 // gfx_nv2a.cpp. Thread-safe: picked up at the next flip / window event pass.
 enum { kTwWindowed = 0, kTwBorderless = 1, kTwFullscreen = 2 };
 float tw_gfx_parse_scale(const char *v);   // RECOMP_RES_SCALE: a name or a factor
-void tw_gfx_set_frame(float scale, bool wide, bool full_frame);
+void tw_gfx_set_frame(float scale, bool wide, bool full_frame, bool ultrawide);
 void tw_gfx_set_aniso(int level);
 void tw_gfx_set_vsync(bool on);
 void tw_gfx_set_window_mode(int mode);

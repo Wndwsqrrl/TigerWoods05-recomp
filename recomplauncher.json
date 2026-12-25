@@ -96,10 +96,11 @@
     },
     {
       "id": "aspect", "label": "Aspect ratio", "group": "Picture",
-      "defaults": { "RECOMP_WIDESCREEN": "1" },
+      "defaults": { "RECOMP_WIDESCREEN": "1", "RECOMP_ULTRAWIDE": "0" },
       "choices": [
-        { "label": "16:9", "set": { "RECOMP_WIDESCREEN": "1" } },
-        { "label": "4:3", "set": { "RECOMP_WIDESCREEN": "0" } }
+        { "label": "16:9", "set": { "RECOMP_WIDESCREEN": "1", "RECOMP_ULTRAWIDE": "0" } },
+        { "label": "21:9 on the course, 16:9 menus", "set": { "RECOMP_WIDESCREEN": "1", "RECOMP_ULTRAWIDE": "1" } },
+        { "label": "4:3", "set": { "RECOMP_WIDESCREEN": "0", "RECOMP_ULTRAWIDE": "0" } }
       ]
     },
     {
