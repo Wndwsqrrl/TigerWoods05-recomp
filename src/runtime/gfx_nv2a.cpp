@@ -2160,6 +2160,11 @@ bool bind_texture(const Nv2aTexture *tex) {
             const uint32_t by = sharp ? static_cast<uint32_t>(uf) : 1u;
             gl.glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), static_cast<GLsizei>(r->w * by),
                             static_cast<GLsizei>(r->h * by), 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            // The object may last have held a single-level texture (the original,
+            // before its replacement matched): levels past its old MAX_LEVEL are
+            // not generated, and once it is raised below the texture is
+            // incomplete and samples black (Greek Isles' beach on hole 1).
+            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
             gl.glGenerateMipmap(GL_TEXTURE_2D);
             uint32_t m = 1, d = std::max(r->w, r->h);
             while (d > 1) { d >>= 1; ++m; }
@@ -2222,6 +2227,7 @@ bool bind_texture(const Nv2aTexture *tex) {
             // distant video board into sparkle.
             e.mips = 1;
             if (!up && tex->levels > 1 && !tex->pitch) {
+                gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);   // as above
                 gl.glGenerateMipmap(GL_TEXTURE_2D);
                 uint32_t m = 1, d = std::max(tex->width, tex->height);
                 while (d > 1) { d >>= 1; ++m; }
