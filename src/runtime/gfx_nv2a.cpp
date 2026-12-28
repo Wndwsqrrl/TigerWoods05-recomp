@@ -2658,6 +2658,16 @@ WsXform ws_scale_cpu(const Nv2aSurface *surf, const Nv2aBatch *b, bool rt_sample
             // Pursuit portraits on their ring). What stands free to one
             // side (the main menu's list) goes to its edge as the HUD does,
             // classified below, so a line keeps its first glyph's anchor.
+            // A row that starts off the surface, just left of its panel (Par 5
+            // Eagles' list): 4:3 crops the excess, 16:9 showed it. Trim it.
+            if (x0 < 0.0f && x1 > x0 + 1.0f && y1 - y0 >= 20.0f) {
+                for (const auto *v : {&s.ws_cross, &s.ws_cross_prev})
+                    for (const auto &r : *v)   // x0, x1, y0, y1
+                        if (r[0] > x0 && r[0] < x0 + 16.0f && y0 >= r[2] - 4.0f && y0 < r[3]) {
+                            const float a = k * (x1 - r[0]) / (x1 - x0);
+                            return {a, k * r[0] + centre.b - a * x0};
+                        }
+            }
             // A panel (tall) across the centre: the middle of this screen is
             // one centred block. A row bar across it (the highlighted main
             // menu row) is not a panel.
