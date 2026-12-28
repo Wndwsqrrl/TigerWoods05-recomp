@@ -3,10 +3,10 @@
 What is wrong today, what has not been tested enough, and what may come next. Plans are intentions, not
 promises, and there are no dates.
 
-Last updated for **v1.0.1**.
+Last updated for **v1.1.0**.
 
 - [Where things stand](#where-things-stand)
-- [Fixed in v1.0.1](#fixed-in-v101)
+- [New in v1.1.0](#new-in-v110)
 - [Known issues](#known-issues)
 - [Not tested enough](#not-tested-enough)
 - [Plans](#plans)
@@ -20,20 +20,19 @@ Last updated for **v1.0.1**.
 | Menus, rounds, saves | Works; a full 18 holes has been played | Works | Works; no full round confirmed yet |
 | Speed on the course | About 60 FPS at 1080p on a recent laptop | Not measured on an ordinary Linux PC | About 53 to 60 FPS at the tee on the one tablet tested |
 | 16:9 widescreen | Works; some screens may be out of place | Same | Same |
+| 21:9 on the course | Works | Works under WSL | Not tried |
 | Controllers | Works | Not tried with a real controller | Works with a DualSense; touch controls too |
 | Set up from a disc image | Works | Works by naming the image; file window not tried | Works |
 | PS2 / Xbox save import | Works | Works | Not in the app |
 | Online play | No | No | No |
 
-## Fixed in v1.0.1
+## New in v1.1.0
 
-- The scorecard's text flashing over the money breakdown after a match (in 16:9)
-- Golfer names outside the Longest Drive popup
-- Tiger Vision's dark edges, and the caddy tip, putter bar and Longest Putt panel moving when it starts
-- The right side of the pause menu out of place after a popup
-- The Course Select caption jumping from the left to the centre
-- The sun's glare flickering
-- A faint line under the aim marker
+- **21:9 ON COURSE**, a third **ASPECT RATIO** choice: the course fills a 21:9 screen and the menus stay 16:9
+- Fixed: a mod texture could draw black, such as the beach on the first hole at Greek Isles
+- Fixed: the rows of the Trophy Room's Par 5 Eagles list stuck out to the left in 16:9
+- Real Time Events work again: the disc's calendar stopped at 2007, and later years' dates are now worked out
+  (moon phases, eclipses, Easter and the other holidays)
 
 ## Known issues
 
@@ -54,6 +53,7 @@ Last updated for **v1.0.1**.
 
   **To get around it**, set **ASPECT RATIO** to 4:3 in PC SETTINGS, or pick the **XBOX / PS2** preset. Please send
   a [screenshot](#how-to-help) and say which screen it is: each one has to be found and fixed by itself.
+- **The HUD in 21:9** sits at the edges of the wide picture, not in the middle 16:9 area.
 - **Text over the money breakdown in 4:3.** Between the scorecard and the money breakdown, the game draws one
   frame with the text of both. That frame is skipped in 16:9 but may still show in 4:3.
 - **Flash when leaving the attract demo.** If you leave the demo that plays at the title screen, a blue or
@@ -108,7 +108,9 @@ These may work perfectly. Nobody has checked them well enough to say so.
 - **Graphics cards** other than NVIDIA RTX 4050 and recent Intel. One player reports good results
   on an AMD RX 9060 XT; no other AMD card is known to have been tried.
 - **Old PCs.** The weak PC above was a fast one held back.
-- **Android devices** other than a Galaxy Tab S8+, and v1.0.1 on any device.
+- **Android devices** other than a Galaxy Tab S8+, and v1.1.0 on any device.
+- **Finishing a Real Time Event.** Events start; saving the reward, and how a completed event shows the next
+  year, have not been checked.
 - **Remapped buttons on a real controller.** They were tested with a simulated one.
 - **Action Replay MAX (`.max`) and CodeBreaker (`.cbs`) saves.** The importer reads them, but there was no real
   file to try.

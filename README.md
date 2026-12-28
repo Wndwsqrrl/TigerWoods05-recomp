@@ -41,7 +41,7 @@ will be provided.
 
 ## Features
 
-- True 16:9 widescreen, 480p to 4K internal resolution, up to 16x anisotropic filtering
+- True 16:9 widescreen, optional 21:9 on the course, 480p to 4K internal resolution, up to 16x anisotropic filtering
 - 60 FPS, with presets for slower and faster PCs, and one that plays as the consoles did
 - **PC SETTINGS** in the game's own Options menu; changes apply at once
 - Xbox, PlayStation and other controllers, with buttons you can remap and pictures that follow
