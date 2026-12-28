@@ -12,6 +12,7 @@
 // Generated functions replaced here are renamed sub_X_gen in their own file
 // by src/runtime/gen_wraps.h, so every caller reaches the wrapper.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -21,10 +22,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "rte_calendar.h"
 
 using recomp_func_t = void (*)(void);
 
@@ -399,6 +403,98 @@ extern "C" void sub_0008E170(void) {
     put(view + 0x330, t);
     put(view + 0x338, t * inv);
     put(view + 0x340, inv);
+}
+
+// Real Time Events. The table at 0x2C7FB8 (141 records, 0x78 bytes each) holds
+// a date per record for 2004..2012 at +0x66, but the disc fills only
+// 2004..2007. Its three readers are replaced: inside those years they run as
+// lifted, after them the dates come from rte_calendar.cpp.
+extern "C" void sub_0005FEA0_gen(void);
+extern "C" void sub_0005FF00_gen(void);
+extern "C" void sub_00060360_gen(void);
+namespace {
+constexpr uint32_t kRteTableVa = 0x002C7FB8, kRteRecord = 0x78;
+
+int rte_today() {
+    const std::time_t now = std::time(nullptr);
+    const std::tm *t = std::localtime(&now);
+    return tw05::rte::day_number(t->tm_year + 1900, t->tm_mon + 1, t->tm_mday);
+}
+
+bool rte_computed(int year) {
+    return year >= tw05::rte::kFirstDataYear + tw05::rte::kDataYears;
+}
+
+tw05::rte::YearDays rte_days(int year) {
+    tw05::rte::Table table;
+    for (int i = 0; i < tw05::rte::kEvents; ++i) {
+        const uint32_t rec = kRteTableVa + i * kRteRecord;
+        table[i].id = guest_word(rec + 0x54);
+        for (int y = 0; y < tw05::rte::kDataYears; ++y) {
+            const uint32_t va = rec + 0x66 + 2 * y;
+            table[i].day[y] = static_cast<uint16_t>(guest_byte(va) | guest_byte(va + 1) << 8);
+        }
+    }
+    static std::mutex m;
+    static tw05::rte::Table seen;
+    static tw05::rte::YearDays days;
+    static int seen_year = 0;
+    std::lock_guard<std::mutex> lock(m);
+    const bool same = year == seen_year && std::equal(table.begin(), table.end(), seen.begin(),
+        [](const tw05::rte::Event &a, const tw05::rte::Event &b) { return a.id == b.id && a.day == b.day; });
+    if (!same) {
+        days = tw05::rte::compute_year(table, year);
+        seen = table;
+        seen_year = year;
+    }
+    return days;
+}
+}  // namespace
+
+// (u16 day, int *record, int *days) -> al: the first event on that day.
+extern "C" void sub_00060360(void) {
+    const uint32_t sp = g_esp;
+    const int day = static_cast<int>(guest_word(sp + 4) & 0xFFFF);
+    const int year = tw05::rte::year_of(day);
+    if (!rte_computed(year)) {
+        sub_00060360_gen();
+        return;
+    }
+    const tw05::rte::YearDays days = rte_days(year);
+    int found = -1;
+    for (int i = 0; i < tw05::rte::kEvents && found < 0; ++i)
+        if (days[i] && days[i] == day) found = i;
+    guest_word(guest_word(sp + 8)) = static_cast<uint32_t>(found);
+    guest_word(guest_word(sp + 12)) = found < 0 ? 0u : 1u;
+    g_eax = found < 0 ? 0u : 1u;
+    g_esp += 4;   // cdecl
+}
+
+// (int record) -> ax: that record's date this year.
+extern "C" void sub_0005FEA0(void) {
+    const uint32_t index = guest_word(g_esp + 4);
+    const int year = tw05::rte::year_of(rte_today());
+    if (!rte_computed(year) || index >= static_cast<uint32_t>(tw05::rte::kEvents)) {
+        sub_0005FEA0_gen();
+        return;
+    }
+    g_eax = rte_days(year)[index];
+    g_esp += 4;
+}
+
+// () -> eax: the record of the next event from today on, -1 if the year has none.
+extern "C" void sub_0005FF00(void) {
+    const int today = rte_today(), year = tw05::rte::year_of(today);
+    if (!rte_computed(year)) {
+        sub_0005FF00_gen();
+        return;
+    }
+    const tw05::rte::YearDays days = rte_days(year);
+    int best = -1;
+    for (int i = 0; i < tw05::rte::kEvents; ++i)
+        if (days[i] >= today && (best < 0 || days[i] < days[best])) best = i;
+    g_eax = static_cast<uint32_t>(best);
+    g_esp += 4;
 }
 
 // XAPI XInputGetCapabilities (sub_00265801, stdcall: hDevice [esp+4],

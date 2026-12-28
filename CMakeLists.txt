@@ -91,6 +91,7 @@ else()
     set(TW05_GEN_WRAPS_FLAG -include "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/gen_wraps.h")
 endif()
 set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0006.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0008.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0009.c
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp_gen/recomp_0016.c
@@ -131,6 +132,7 @@ add_library(tw05_runtime OBJECT
     src/runtime/save_sign.cpp
     src/runtime/xonline_offline.cpp
     src/runtime/title_glue.cpp
+    src/runtime/rte_calendar.cpp
     src/runtime/recomp_hooks.cpp
     src/runtime/gfx_nv2a.cpp)
 target_link_libraries(tw05_runtime PUBLIC ${TW05_SDL3_TARGET} SDL3_net::SDL3_net)

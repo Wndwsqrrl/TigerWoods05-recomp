@@ -10,6 +10,23 @@
 #ifndef TW05_GEN_WRAPS_H
 #define TW05_GEN_WRAPS_H
 
+/* sub_0005FEA0, sub_0005FF00, sub_00060360 (recomp_0006.c): the three readers
+ * of the Real Time Event dates, which stop at 2007. */
+#define sub_0005FEA0(x) TW05_WRAP_0005FEA0_##x
+#define TW05_WRAP_0005FEA0_void sub_0005FEA0_gen(void)
+#define TW05_WRAP_0005FEA0_ (sub_0005FEA0)()
+void (sub_0005FEA0)(void);
+
+#define sub_0005FF00(x) TW05_WRAP_0005FF00_##x
+#define TW05_WRAP_0005FF00_void sub_0005FF00_gen(void)
+#define TW05_WRAP_0005FF00_ (sub_0005FF00)()
+void (sub_0005FF00)(void);
+
+#define sub_00060360(x) TW05_WRAP_00060360_##x
+#define TW05_WRAP_00060360_void sub_00060360_gen(void)
+#define TW05_WRAP_00060360_ (sub_00060360)()
+void (sub_00060360)(void);
+
 /* sub_00094800 (recomp_0009.c): terrain bucket render callback using the
  * context at [0x29A4E4]; returns at once while that is null, and marks its
  * memcpy calls for the range guard below. */
